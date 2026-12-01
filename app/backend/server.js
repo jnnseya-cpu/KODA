@@ -236,6 +236,11 @@ require('./lib/alerts').startSelfMonitor();
 // draft-only, never user-facing. Guarded so it can never destabilise boot.
 try { require('./lib/trend/agent').startTrendLoop(); } catch { /* trend layer optional */ }
 
+// Sentinel self-healing engine: OFF unless KODA_SENTINEL_ENABLE=1. Even when on it
+// only AUTO-APPLIES fixes with KODA_SENTINEL_AUTOHEAL=1 — otherwise it detects and
+// drafts for a human. Guarded so a scan can never destabilise boot.
+try { require('./lib/sentinel/engine').startSentinel(); } catch { /* sentinel optional */ }
+
 server.listen(PORT, () => {
   if (QUIET) return;
   const V = require('../shared/version');

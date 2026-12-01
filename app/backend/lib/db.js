@@ -618,6 +618,39 @@ db.exec(`CREATE TABLE IF NOT EXISTS idempotency_keys (
   PRIMARY KEY (merchant_id, key)
 );`);
 
+// ── Sentinel: automated issue/bug detection + bounded self-healing ────────────
+// An invisible background engine that detects operational faults, security
+// intrusions and data-integrity breaks, then AUTO-APPLIES only a closed whitelist
+// of reversible, bounded remediations (everything else is drafted for a human).
+// Two tables, both append-mostly: findings (what was detected) and an audit log of
+// every action it took or proposed. The action log is HASH-CHAINED (each row embeds
+// the previous row's hash) so any later tampering with the record is detectable.
+db.exec(`CREATE TABLE IF NOT EXISTS sentinel_findings (
+  id TEXT PRIMARY KEY,
+  scope TEXT NOT NULL,                             -- operational|security|data_integrity
+  code TEXT NOT NULL,                              -- stable finding code
+  severity TEXT NOT NULL,                          -- critical|error|warn|info
+  subject TEXT,                                    -- the IP / row id / delivery id involved
+  merchant_id TEXT,                                -- nullable (global findings)
+  evidence TEXT,                                   -- JSON, bounded
+  created_at TEXT NOT NULL DEFAULT (datetime('now'))
+);`);
+db.exec(`CREATE INDEX IF NOT EXISTS idx_sentinel_find ON sentinel_findings(scope, created_at);`);
+db.exec(`CREATE TABLE IF NOT EXISTS sentinel_actions (
+  id TEXT PRIMARY KEY,
+  seq INTEGER,                                     -- monotonic chain position
+  finding_id TEXT,
+  action TEXT NOT NULL,                            -- whitelisted action name (or the proposed one)
+  args TEXT,                                       -- JSON, bounded
+  status TEXT NOT NULL,                            -- applied|drafted|skipped|failed|reverted
+  reason TEXT,
+  prev_hash TEXT NOT NULL,
+  hash TEXT NOT NULL,
+  created_at TEXT NOT NULL DEFAULT (datetime('now'))
+);`);
+db.exec(`CREATE INDEX IF NOT EXISTS idx_sentinel_act ON sentinel_actions(seq);`);
+db.exec(`CREATE INDEX IF NOT EXISTS idx_sentinel_act_status ON sentinel_actions(status, created_at);`);
+
 // ── Trend Intelligence AI (embedded) ─────────────────────────────────────────
 // Growth-intelligence control layer: demand signals → scored opportunities → a
 // versioned Growth Brief that steers KODA's existing SEO/marketing agents. The
