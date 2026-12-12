@@ -275,6 +275,12 @@
   var C = document.getElementById('content');
   var chosen = null, DATA = null, watchTimer = null;
   var esc = function(s){return String(s==null?'':s).replace(/[&<>"]/g,function(c){return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]})};
+  // Merchant-configured redirect executes in KODA's origin for the payer, so restrict
+  // it to http(s) — a `javascript:`/`data:` return URL must never run here.
+  var safeUrl = function(u){ var s = String(u==null?'':u).trim(); return /^https?:\/\//i.test(s) ? s : ''; };
+  // Brand colour is merchant-controlled and flows into a CSS value; accept only a real
+  // colour token so it cannot inject a url()/expression into the stylesheet.
+  var safeColor = function(c){ var s = String(c==null?'':c).trim(); return /^(#[0-9a-f]{3,8}|rgba?\([0-9.,%\s]+\)|hsla?\([0-9.,%\s]+\)|[a-z]{3,20})$/i.test(s) ? s : ''; };
   // API amounts are MINOR units (shared/currency.js) — an intent of 589 USD-minor is
   // $5.89, and rendering it raw asked a real buyer to send 589 dollars for a $5.89
   // ticket. Zero-decimal mobile-money currencies (CDF, XOF…) have factor 1, which is
@@ -300,7 +306,7 @@
       if(r.s!==200){ return fail(T('not_found')); }
       DATA = r.d;
       document.getElementById('merchant').textContent = DATA.merchant.name || 'KODA';
-      if(DATA.merchant.brand_color){ document.documentElement.style.setProperty('--brand', DATA.merchant.brand_color); }
+      if(DATA.merchant.brand_color){ var bc = safeColor(DATA.merchant.brand_color); if(bc) document.documentElement.style.setProperty('--brand', bc); }
       if(DATA.status==='verified'||DATA.status==='verified_late'){ return success(DATA.amount, null, true); }
       renderPay();
     }).catch(function(){ fail(T('no_conn')); });
@@ -385,6 +391,7 @@
       + (redirect ? '<div class="hint" id="rdir">'+esc(T('redir'))+'</div>' : '<div class="hint">'+esc(T('done_close'))+'</div>');
     // Tell the embedding merchant page. It carries the redirect so the parent
     // widget (same origin as the merchant) can move the top window forward.
+    redirect = safeUrl(redirect);
     post('koda','verified', {intent_id:INTENT, amount:amount, receipt_id:receiptId||null, redirect:redirect||null});
     if(redirect){
       if(inIframe){

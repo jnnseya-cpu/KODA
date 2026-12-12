@@ -253,6 +253,15 @@ function toast(msg, ms = 3200) {
   clearTimeout(el._t); el._t = setTimeout(() => el.classList.remove('show'), ms);
 }
 const esc = (s) => String(s ?? '').replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+// URL allowlist for hrefs/navigations: permit only http(s), mailto, and in-app
+// relative/hash links. esc() alone does NOT stop a `javascript:`/`data:` scheme from
+// executing on click, so every dynamic href or location assignment goes through this.
+// Fails closed (returns '#') for anything not explicitly allowed.
+const safeHref = (u) => {
+  const s = String(u ?? '').trim();
+  if (s === '' || /^(https?:|mailto:)/i.test(s) || /^[/#?]/.test(s)) return s;
+  return '#';
+};
 // Tiny inline-SVG sparkline (webhook activity), theme-safe (stroke uses a CSS var/color).
 function whSpark(arr, color = 'var(--gold)') {
   if (!Array.isArray(arr) || !arr.length) return '<span style="color:var(--dim);font-size:11px">no activity</span>';
@@ -472,7 +481,7 @@ VIEWS.authorize = (params) => {
     <p><b>${esc(storeUrl || 'A store')}</b> wants to connect to your KODA account${ME.merchant ? ' — <b>' + esc(ME.merchant.name) + '</b>' : ''}.</p>
     <div class="mono" style="font-size:12px;color:var(--dim);margin:12px 0;line-height:1.6">It will be able to <b>create payment intents</b> and <b>read receipts &amp; usage</b>. A scoped, revocable key is issued — <b>no master secret is shared</b>. Revoke anytime in Settings → Integrations.</div>
     <button class="btn btn-gold" style="width:100%" onclick="doAuthorize()">Approve &amp; connect →</button>
-    ${redirect ? `<p style="margin-top:12px;text-align:center"><a href="${esc(redirect)}" style="color:var(--dim);font-size:12px">Cancel</a></p>` : ''}`);
+    ${redirect ? `<p style="margin-top:12px;text-align:center"><a href="${esc(safeHref(redirect))}" style="color:var(--dim);font-size:12px">Cancel</a></p>` : ''}`);
 };
 window.doAuthorize = async () => {
   const p = new URLSearchParams((location.hash.split('?')[1]) || '');
@@ -481,7 +490,7 @@ window.doAuthorize = async () => {
       redirect_uri: p.get('redirect_uri'), store_url: p.get('store_url'),
       webhook_url: p.get('webhook_url'), state: p.get('state'), platform: p.get('platform') || 'woocommerce',
     } });
-    if (r.redirect) window.location.href = r.redirect;
+    if (r.redirect) { const d = safeHref(r.redirect); if (d !== '#') window.location.href = r.redirect; else toast('✗ blocked unsafe redirect'); }
   } catch (e) { toast('✗ ' + e.message); }
 };
 
@@ -497,7 +506,8 @@ VIEWS.signup = (params) => {
     <div class="field"><label>Email</label><input id="em" type="email"></div>
     <div class="field"><label>Mobile money number</label><input id="ph" placeholder="+243 ..."></div>
     ${pwField('pw', 'Choose a password', 'new-password')}
-    <button class="btn btn-gold" style="width:100%" onclick="doSignup('${esc(params.get('plan') || '')}')">${t('signup')} →</button>
+    <input id="planfield" type="hidden" value="${esc(params.get('plan') || '')}">
+    <button class="btn btn-gold" style="width:100%" onclick="doSignup()">${t('signup')} →</button>
     <p style="margin-top:16px"><a href="#login" style="color:var(--gold)">${t('signin')}</a></p>`);
 };
 // password input with a show/hide (eye) toggle
@@ -539,11 +549,13 @@ VIEWS.reset = (params) => {
     <h1>${t('reset_pw')}</h1><p>${t('reset_sub')}</p>
     ${token ? '' : `<div class="badge b-bad" style="margin-bottom:12px">No reset token — open the link from your email.</div>`}
     ${pwField('rpw', 'New password', 'new-password')}
-    <button class="btn btn-gold" style="width:100%" onclick="doReset('${esc(token)}')" ${token ? '' : 'disabled'}>${t('reset_pw')}</button>
+    <input id="rtokenfield" type="hidden" value="${esc(token)}">
+    <button class="btn btn-gold" style="width:100%" onclick="doReset()" ${token ? '' : 'disabled'}>${t('reset_pw')}</button>
     <div id="rs-out" style="margin-top:14px"></div>
     <p style="margin-top:16px"><a href="#login" style="color:var(--gold)">← ${t('signin')}</a></p>`);
 };
 window.doReset = async (token) => {
+  if (token == null) { const tf = document.getElementById('rtokenfield'); token = tf ? tf.value : ''; }
   const out = document.getElementById('rs-out');
   try {
     await api('/app/auth/reset', { body: { token, password: v('rpw') } });
@@ -598,6 +610,7 @@ window.doLogin = async () => {
   } catch (e) { toast('✗ ' + (e.message || 'login failed')); }
 };
 window.doSignup = async (plan) => {
+  if (plan == null) { const pf = document.getElementById('planfield'); plan = pf ? pf.value : ''; }
   try {
     const h = await humanToken();
     const refEl = document.getElementById('refcode');
@@ -1334,7 +1347,7 @@ window.collectTopup = async (acu, usd, rail) => {
     if (s.flow === 'MOBILE_MONEY_TO_KODA_SIM') {
       mmWaitAndPoll('collect-out', s, `${fmt(acu)} ACU`);
     } else if ((s.checkout_url || s.url) && /^https?:\/\//.test(s.checkout_url || s.url)) {
-      out.innerHTML = `<a class="btn btn-gold" href="${esc(s.checkout_url || s.url)}" target="_blank" rel="noopener">Continue to secure checkout →</a>`;
+      out.innerHTML = `<a class="btn btn-gold" href="${esc(safeHref(s.checkout_url || s.url))}" target="_blank" rel="noopener">Continue to secure checkout →</a>`;
     } else {
       out.innerHTML = `<div class="badge b-info">This rail isn't configured yet (sandbox). Use <b>KODA Mobile Money</b> for the pilot, or add the provider's keys to enable it.</div>`;
     }
@@ -1344,7 +1357,7 @@ window.topup = async (usd) => {
   const r = await api('/app/billing/topup', { body: { usd } });
   document.getElementById('topup-out').innerHTML = `
     <div class="codebox">intent ${r.intent_id}
-pay ${r.pack.usd ? '$' + r.pack.usd : ''} → ${r.pay_to.map(p => `${p.operator}: ${p.number} (${p.ussd_hint})`).join(' · ')}
+pay ${r.pack.usd ? '$' + r.pack.usd : ''} → ${r.pay_to.map(p => `${esc(p.operator)}: ${esc(p.number)} (${esc(p.ussd_hint)})`).join(' · ')}
 then submit the confirmation code:</div>
     <div style="display:flex;gap:10px;margin-top:10px;flex-wrap:wrap">
       <input id="tref" placeholder="Confirmation code — try TEST-OK-${r.pack.usd * 2800}" style="flex:1;min-width:220px;background:var(--ink);border:1px solid var(--line-strong);border-radius:8px;color:var(--text);padding:10px 12px;font-family:var(--mono);font-size:12.5px">
@@ -1411,7 +1424,7 @@ window.subscribePlan = async (plan, rail) => {
       const label = (r.plan_label || (plan.charAt(0).toUpperCase() + plan.slice(1))) + ' plan';
       mmWaitAndPoll('sub-out', s, label);
     } else if ((s.checkout_url || s.url) && /^https?:\/\//.test(s.checkout_url || s.url)) {
-      out.innerHTML = `<a class="btn btn-gold" href="${esc(s.checkout_url || s.url)}" target="_blank" rel="noopener">Continue to secure checkout →</a>`;
+      out.innerHTML = `<a class="btn btn-gold" href="${esc(safeHref(s.checkout_url || s.url))}" target="_blank" rel="noopener">Continue to secure checkout →</a>`;
     } else {
       out.innerHTML = `<div class="badge b-info">This rail isn't configured yet (sandbox). Use <b>KODA Mobile Money</b> for the pilot, or add the provider's keys to enable it.</div>`;
     }
@@ -1944,14 +1957,14 @@ function renderGrowthBody(tool, r) {
     <dt>send</dt><dd>${esc(r.send_time_hint)}</dd></dl><div class="codebox" style="margin-top:8px">${esc(r.body_html)}</div>`;
   if (tool === 'hashtags') return `<div>${r.hashtags.map(h => `<span class="chan inapp" style="margin:2px">${esc(h)}</span>`).join(' ')}</div>`;
   if (tool === 'video_script') return `<dl class="kv">${r.scenes.map(s => `<dt>${esc(s.t)}</dt><dd><b>${esc(s.shot)}</b><br><span style="color:var(--dim)">${esc(s.vo)}</span></dd>`).join('')}</dl>
-    <div style="margin-top:8px" class="mono">${esc(r.caption)} · ${(r.hashtags || []).join(' ')}</div>`;
+    <div style="margin-top:8px" class="mono">${esc(r.caption)} · ${(r.hashtags || []).map(esc).join(' ')}</div>`;
   if (tool === 'recommendations') return r.recommendations.map(x => `<div class="feed-row"><div class="feed-ic ${x.priority === 'high' ? 'f-bad' : x.priority === 'medium' ? 'f-dim' : 'f-ok'}">${x.priority[0].toUpperCase()}</div>
     <div><div class="t">${esc(x.text)}</div><div class="m">${esc(x.area)} · ${esc(x.priority)}</div></div></div>`).join('');
   if (tool === 'landing_page') return `<dl class="kv"><dt>hero</dt><dd><b>${esc(r.hero.headline)}</b><br>${esc(r.hero.sub)}</dd></dl>
     ${r.sections.map(s => `<div style="margin-top:6px"><b>${esc(s.title)}</b> — <span style="color:var(--dim)">${esc(s.text)}</span></div>`).join('')}`;
   if (tool === 'audience') return `<dl class="kv"><dt>primary</dt><dd>${esc(r.primary)}</dd></dl>
     ${r.segments.map(s => `<div style="margin-top:6px"><b>${esc(s.name)}</b> — <span style="color:var(--dim)">${esc(s.angle)}</span></div>`).join('')}
-    <div class="mono" style="margin-top:8px;color:var(--dim)">Channels: ${r.channels.join(' · ')}</div>`;
+    <div class="mono" style="margin-top:8px;color:var(--dim)">Channels: ${(r.channels || []).map(esc).join(' · ')}</div>`;
   if (tool === 'analytics') return `<dl class="kv">${Object.entries(r.metrics).map(([k, v]) => `<dt>${esc(k)}</dt><dd>${esc(v ?? '—')}</dd>`).join('')}
     <dt>verdict</dt><dd><span class="badge ${r.verdict === 'strong' ? 'b-ok' : r.verdict === 'healthy' ? 'b-info' : 'b-warn'}">${esc(r.verdict)}</span></dd>
     <dt>next</dt><dd>${esc(r.next_step)}</dd></dl>`;
@@ -2663,7 +2676,7 @@ async function adminAgents() {
   <div class="card tbl-wrap" style="margin-top:14px"><h3>Blog reads &amp; SEO score (${seoPosts.posts.length} posts · avg ${seoPosts.avg_score}/100 · ${fmt(seoPosts.total_views)} reads)</h3>
     <table class="tbl"><tr><th>Post</th><th class="num">Reads</th><th class="num">SEO</th><th>Needs work</th></tr>
     ${seoPosts.posts.map(p => `<tr>
-      <td><a href="${esc(p.url)}" target="_blank" rel="noopener">${esc(p.title)}</a></td>
+      <td><a href="${esc(safeHref(p.url))}" target="_blank" rel="noopener">${esc(p.title)}</a></td>
       <td class="num">${fmt(p.views)}</td>
       <td class="num ${p.score >= 80 ? 'ok' : p.score >= 50 ? 'warn' : 'bad'}">${p.score}</td>
       <td style="font-size:11px;color:var(--dim)">${p.checks.filter(c => !c.ok).map(c => esc(c.label)).join(', ') || '<span class="ok">all checks pass ✓</span>'}</td>
@@ -2715,7 +2728,7 @@ async function adminVerifications(qstr) {
   <div class="card"><div style="display:flex;gap:8px;flex-wrap:wrap">
     <input id="rq" placeholder="Search reference or operator…" value="${esc(term)}" style="flex:1;min-width:200px;background:var(--ink);border:1px solid var(--line-strong);border-radius:8px;color:var(--text);padding:10px">
     <button class="btn btn-gold" onclick="adminSearchReceipts()">Search</button>
-    <button class="btn btn-ghost" onclick="adminExportReceipts('${esc(term)}')">Export CSV</button>
+    <button class="btn btn-ghost" onclick="adminExportReceipts()">Export CSV</button>
   </div></div>
   <div class="card tbl-wrap" style="margin-top:14px"><h3>${fmt(d.count)} results</h3>
     ${d.receipts.length ? `<table class="tbl"><tr><th>When</th><th>Merchant</th><th>Ref</th><th class="num">Amount</th><th>Operator</th><th class="num">Risk</th><th>Mode</th></tr>
@@ -2724,6 +2737,7 @@ async function adminVerifications(qstr) {
 }
 window.adminSearchReceipts = () => adminVerifications(v('rq'));
 window.adminExportReceipts = async (term) => {
+  if (term == null) term = v('rq');
   try {
     const res = await fetch('/app/admin/receipts?format=csv' + (term ? '&q=' + encodeURIComponent(term) : ''),
       { headers: TOKEN() ? { authorization: `Bearer ${TOKEN()}` } : {} });

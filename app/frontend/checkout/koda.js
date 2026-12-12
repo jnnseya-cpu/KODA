@@ -117,8 +117,9 @@
       if (!d || d.source !== 'koda') return;
       if (d.type === 'verified') {
         if (typeof cbs.onVerified === 'function') { try { cbs.onVerified(d); } catch (e) {} }
-        if (d.redirect && cbs.redirect !== false) {
+        if (d.redirect && /^https?:\/\//i.test(String(d.redirect)) && cbs.redirect !== false) {
           // Same origin as the merchant page → allowed to move the top window forward.
+          // Only http(s): never navigate to a javascript:/data: URL from a message.
           setTimeout(function () { try { window.location.href = d.redirect; } catch (e) {} }, 1200);
         } else {
           // No redirect: close the overlay so the merchant's onVerified can take over.
