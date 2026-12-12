@@ -53,11 +53,20 @@ function connect(merchant, body) {
   };
 }
 
+// Columns setState is ever allowed to write. Defence-in-depth: the column NAME is
+// interpolated into SQL (values are bound), so it must never come from untrusted input.
+// Every key is checked against this allowlist and an unknown key is rejected outright —
+// so even a future caller that passed req.body straight through could not inject a column.
+const SETSTATE_COLS = new Set(['activation_status', 'device_id', 'enabled_manual', 'enabled_whatsapp', 'enabled_api', 'priority']);
 function setState(merchant, id, patch) {
   const a = q.get('SELECT * FROM merchant_network_accounts WHERE id=? AND merchant_id=?', id, merchant.id);
   if (!a) return [404, { error: { code: 'account_not_found' } }];
   const cols = [], vals = [];
-  for (const [k, v] of Object.entries(patch)) { cols.push(`${k}=?`); vals.push(v); }
+  for (const [k, v] of Object.entries(patch || {})) {
+    if (!SETSTATE_COLS.has(k)) return [400, { error: { code: 'bad_field', field: String(k).slice(0, 40) } }];
+    cols.push(`${k}=?`); vals.push(v);
+  }
+  if (!cols.length) return { ok: true, merchant_account_id: id };
   q.run(`UPDATE merchant_network_accounts SET ${cols.join(',')} WHERE id=?`, ...vals, id);
   return { ok: true, merchant_account_id: id, ...patch };
 }

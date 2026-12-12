@@ -21,6 +21,10 @@ const analytics = require('./lib/analytics');       // server-side conversion fo
 // role gate: owners always pass, KODA staff always pass
 function needRole(user, roles) { return user.is_admin || user.role === 'owner' || roles.includes(user.role); }
 
+// A real scrypt hash used to equalise login timing when the email doesn't exist
+// (see /app/auth/login) — computed once at load so no request pays for it.
+const _DUMMY_PWHASH = U.hashPassword('koda-login-timing-equalizer');
+
 function audit(mid, uid, action, detail) {
   q.run('INSERT INTO audit_log (id,merchant_id,user_id,action,detail) VALUES (?,?,?,?,?)',
     U.id('aud'), mid || null, uid || null, action, detail ? JSON.stringify(detail) : null);
@@ -75,7 +79,10 @@ module.exports = function registerRoutes(r) {
     if (bruteLimited('login:' + String(email || '').toLowerCase() + ':' + ip))
       return [429, { error: { code: 'too_many_attempts', retry_after: 60 } }];
     const user = q.get('SELECT * FROM users WHERE email=?', String(email || '').toLowerCase());
-    if (!user || !U.verifyPassword(password || '', user.pass_hash)) { security.record('bad_login', security.clientIp(req.headers), { email: String(email || '').slice(0, 60) }); return [401, { error: 'invalid_credentials' }]; }
+    // Constant-time: always run a full password hash even when the account doesn't
+    // exist, so response timing can't be used to enumerate which emails are registered.
+    const okPass = U.verifyPassword(password || '', user ? user.pass_hash : _DUMMY_PWHASH);
+    if (!user || !okPass) { security.record('bad_login', security.clientIp(req.headers), { email: String(email || '').slice(0, 60) }); return [401, { error: 'invalid_credentials' }]; }
     if (user.status !== 'active') return [403, { error: 'account_suspended' }];
     const merchant = user.merchant_id ? q.get('SELECT * FROM merchants WHERE id=?', user.merchant_id) : null;
     // A suspended MERCHANT blocks all its users' access (admins/KODA staff exempt).
@@ -2444,6 +2451,12 @@ module.exports = function registerRoutes(r) {
   });
   // public verify: the CUSTOMER submits the code they received
   r.post('/checkout/:id/verify', (req) => {
+    // Unauthenticated, customer-facing door. Throttle hard per intent+IP so a holder of
+    // a checkout link cannot brute-force reference codes (to claim another payment) or
+    // amplify cost by hammering engine.verify (operator cross-check + webhook dispatch).
+    const _ip = security.clientIp(req.headers) || 'ip';
+    if (bruteLimited('checkout:' + req.params.id + ':' + _ip, 20, 60000))
+      return [429, { error: { code: 'too_many_attempts', retry_after: 60 } }];
     const i = checkoutIntent(req.params.id, (req.body || {}).cs);
     if (!i) return [404, { error: { code: 'intent_not_found' } }];
     if (i.status === 'verified' || i.status === 'verified_late') {

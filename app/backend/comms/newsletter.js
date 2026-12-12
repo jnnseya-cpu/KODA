@@ -33,7 +33,7 @@ const FEATURES = [
 // public URLs for compose helpers (also used by the admin preview)
 function unsubToken(userId) { return U.hmac(SECRET, 'nl:' + userId).slice(0, 32); }
 function unsubUrl(userId) { return `${SITE}/unsubscribe?u=${encodeURIComponent(userId)}&t=${unsubToken(userId)}`; }
-function verifyUnsub(userId, token) { return !!userId && !!token && token === unsubToken(userId); }
+function verifyUnsub(userId, token) { return !!userId && !!token && U.safeEqual(token, unsubToken(userId)); }
 
 // active users who still want the newsletter (respects email + newsletter opt-outs)
 function recipients() {

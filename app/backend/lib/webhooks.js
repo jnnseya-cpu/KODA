@@ -14,13 +14,51 @@ const MAX_ATTEMPTS = 5;
 // We block internal address ranges both as literal-IP hosts (synchronously, at
 // create time) and after DNS resolution (at delivery time, to defeat a hostname
 // that resolves to an internal IP — including a re-check on every attempt).
+// Expand an IPv6 literal to its 8 sixteen-bit groups (numbers), or null if it can't
+// be parsed. Handles "::" compression, a zone id, brackets, and a trailing embedded
+// IPv4 (::ffff:1.2.3.4). This canonicalisation is what lets ipBlocked() catch an
+// internal target written in ANY IPv6 form, not just the one short spelling.
+function expandV6(ip) {
+  let s = String(ip || '').toLowerCase().trim();
+  if (s.startsWith('[') && s.endsWith(']')) s = s.slice(1, -1);
+  s = s.split('%')[0];                                   // drop any %zone id
+  const m = s.match(/^(.*:)(\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3})$/);  // embedded IPv4 tail
+  if (m) {
+    const o = m[2].split('.').map(Number);
+    if (o.some(n => !Number.isInteger(n) || n > 255)) return null;
+    s = m[1] + (((o[0] << 8) | o[1]) >>> 0).toString(16) + ':' + (((o[2] << 8) | o[3]) >>> 0).toString(16);
+  }
+  const halves = s.split('::');
+  if (halves.length > 2) return null;                    // more than one "::" is illegal
+  const head = halves[0] ? halves[0].split(':') : [];
+  const tail = halves.length === 2 ? (halves[1] ? halves[1].split(':') : []) : [];
+  let groups;
+  if (halves.length === 2) {
+    const fill = 8 - head.length - tail.length;
+    if (fill < 0) return null;
+    groups = [...head, ...Array(fill).fill('0'), ...tail];
+  } else {
+    groups = head;
+  }
+  if (groups.length !== 8) return null;
+  const nums = groups.map(g => (g === '' ? NaN : parseInt(g, 16)));
+  if (nums.some(n => !Number.isInteger(n) || n < 0 || n > 0xffff)) return null;
+  return nums;
+}
 function ipBlocked(ip) {
   ip = String(ip || '');
   if (ip.includes(':')) {                        // IPv6
-    const l = ip.toLowerCase();
-    if (l === '::1' || l === '::') return true;
-    if (l.startsWith('::ffff:')) return ipBlocked(l.slice(7)); // v4-mapped
-    if (l.startsWith('fe80') || l.startsWith('fc') || l.startsWith('fd')) return true; // link-local + unique-local
+    const g = expandV6(ip);
+    if (!g) return true;                                         // unparseable → block (fail closed)
+    if (g.every(x => x === 0)) return true;                      // :: (unspecified)
+    if (g.slice(0, 7).every(x => x === 0) && g[7] === 1) return true; // ::1 (loopback)
+    // IPv4-mapped (::ffff:a.b.c.d) and IPv4-compatible (::a.b.c.d) → judge by the v4 rules,
+    // in whatever spelling (hex or dotted) the embedded address was written.
+    if (g.slice(0, 5).every(x => x === 0) && (g[5] === 0xffff || g[5] === 0)) {
+      return ipBlocked(`${g[6] >> 8}.${g[6] & 0xff}.${g[7] >> 8}.${g[7] & 0xff}`);
+    }
+    if ((g[0] & 0xffc0) === 0xfe80) return true;                 // link-local  fe80::/10
+    if ((g[0] & 0xfe00) === 0xfc00) return true;                 // unique-local fc00::/7
     return false;
   }
   const p = ip.split('.').map(Number);
