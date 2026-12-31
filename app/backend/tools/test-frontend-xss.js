@@ -127,12 +127,23 @@ ok(/const ACT = \{/.test(appJs), 'app.js defines the built-in ACT allowlist');
 ok(/escA = \(s\) =>[\s\S]*?"'": '&#39;'/.test(appJs), 'escA() escapes the single quote for data-attr safety');
 
 // 4c. server.js serves a per-request nonce and drops 'unsafe-inline' off script-src
-//     for non-marketing responses (app + checkout), keeping it only for marketing.
+//     on EVERY route (app, checkout AND marketing). Marketing only adds analytics hosts.
 ok(/crypto\.randomBytes\(\d+\)\.toString\('base64'\)/.test(serverJs), 'server.js generates a per-request CSP nonce');
-ok(/script-src 'self' 'nonce-" \+ nonce \+ "'/.test(serverJs), "server.js uses a nonce in script-src (strict routes)");
-ok(/marketing\s*\n?\s*\?\s*"script-src 'self' 'unsafe-inline'"/.test(serverJs.replace(/\s+/g, ' ').replace(/ \? /g, '\n?')) ||
-   /marketing[\s\S]{0,40}script-src 'self' 'unsafe-inline'/.test(serverJs), 'server.js keeps unsafe-inline only for marketing');
+ok(/const scriptSrc = "script-src 'self' 'nonce-" \+ nonce \+ "'" \+ aScript/.test(serverJs), 'server.js builds script-src from the nonce (+ marketing analytics hosts)');
+// The constructed script-src must never contain 'unsafe-inline' — assert the literal
+// does not appear in any script-src expression in server.js.
+ok(!/"script-src[^"]*unsafe-inline/.test(serverJs), "server.js never puts 'unsafe-inline' in a script-src string literal");
 ok(/__CSP_NONCE__/.test(serverJs) && /replace\(\/__CSP_NONCE__\/g, nonce\)/.test(serverJs), 'server.js stamps the nonce into HTML bodies');
+
+// 4e. The marketing-site generator nonces its inline <script> tags and uses no inline
+//     on*= handlers (the two forms bind via addEventListener in a nonce'd script).
+const buildSite = fs.readFileSync(path.join(ROOT, 'frontend', 'build-site.js'), 'utf8');
+ok(/fs\.writeFileSync = \(file, data/.test(buildSite) && /<script nonce="__CSP_NONCE__"/.test(buildSite),
+   'build-site.js stamps a nonce onto generated inline scripts');
+ok(/\(\?!\[\^>\]\*\\b\(\?:type\|nonce\)=\)/.test(buildSite), 'build-site.js nonce regex skips typed (ld+json) and already-nonced scripts');
+ok(!/onsubmit=/.test(buildSite), 'build-site.js has no inline onsubmit handler');
+ok(/getElementById\('papply'\)\.addEventListener\('submit'/.test(buildSite), 'partner form binds submit via addEventListener');
+ok(/getElementById\('koda-contact'\)\.addEventListener\('submit'/.test(buildSite), 'contact form binds submit via addEventListener');
 
 // 4d. Inline <script> tags in served HTML carry the nonce placeholder.
 ok(/<script nonce="__CSP_NONCE__">/.test(appHtml), 'app.html inline script carries the nonce placeholder');

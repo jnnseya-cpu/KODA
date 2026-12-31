@@ -86,15 +86,17 @@ const server = http.createServer(async (req, res) => {
     const isHtml = ctHeader.includes('text/html');
     let data = typeof body === 'string' || Buffer.isBuffer(body) ? body : JSON.stringify(body);
     if (isHtml && data != null) data = String(data).replace(/__CSP_NONCE__/g, nonce); // stamp the per-request nonce into inline <script> tags
-    // Content-Security-Policy. script-src drops 'unsafe-inline' and uses a per-request
-    // nonce everywhere EXCEPT the public marketing site, whose third-party analytics
-    // (Meta Pixel + Google tag) bootstrap inline and need 'unsafe-inline'; those pages
-    // render only build-time static content (no user input), so the XSS surface there
-    // is negligible. style-src keeps 'unsafe-inline' (pervasive inline style attributes;
-    // style injection cannot execute script, and the risky CSS sinks are guarded at the
-    // source). frame-ancestors is the important framing control: 'self' locks the
-    // app/site against clickjacking, but the hosted checkout (/pay) + widget MUST be
-    // embeddable in a merchant's cross-origin page, so those get frame-ancestors *.
+    // Content-Security-Policy. script-src drops 'unsafe-inline' everywhere and uses a
+    // per-request nonce instead — no inline script runs unless it carries this nonce, so
+    // a missed DOM-XSS sink cannot execute. The marketing site additionally allowlists its
+    // analytics hosts (Meta Pixel + Google tag); their inline bootstraps carry the nonce,
+    // the hosts cover the scripts those bootstraps inject (nonce + host coexist), and GTM
+    // propagates the nonce to its own injected tags. style-src keeps 'unsafe-inline'
+    // (thousands of inline style attributes, which a nonce cannot cover; style injection
+    // cannot execute script, and the risky CSS sinks are guarded at the source).
+    // frame-ancestors is the important framing control: 'self' locks the app/site against
+    // clickjacking, but the hosted checkout (/pay) + widget MUST be embeddable in a
+    // merchant's cross-origin page, so those get frame-ancestors *.
     const embeddable = url.pathname === '/pay' || url.pathname.startsWith('/pay/') || url.pathname === '/js/koda.js';
     // Analytics (Meta Pixel + Google tag) run ONLY on the public marketing site — never
     // on the hosted checkout, the embeddable widget, the signed-in app, or the API — so ad
@@ -109,10 +111,8 @@ const server = http.createServer(async (req, res) => {
     const aScript = marketing ? ' https://connect.facebook.net https://www.googletagmanager.com' : '';
     const aImg = marketing ? ' https://www.facebook.com https://www.google-analytics.com https://www.googletagmanager.com' : '';
     const aConnect = marketing ? ' https://www.facebook.com https://connect.facebook.net https://www.google-analytics.com https://region1.google-analytics.com https://www.googletagmanager.com' : '';
-    // Marketing keeps 'unsafe-inline' for its analytics bootstrap; everything else is nonce-only.
-    const scriptSrc = marketing
-      ? "script-src 'self' 'unsafe-inline'" + aScript
-      : "script-src 'self' 'nonce-" + nonce + "'";
+    // Nonce-only everywhere; marketing additionally allowlists its analytics hosts (aScript).
+    const scriptSrc = "script-src 'self' 'nonce-" + nonce + "'" + aScript;
     const cspBase = "default-src 'self'; base-uri 'self'; object-src 'none'; img-src 'self' data:" + aImg + "; "
       + "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; "
       + scriptSrc + "; connect-src 'self'" + aConnect;

@@ -6,6 +6,20 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { execFileSync } = require('node:child_process');
 
+// CSP: the marketing site is served with a per-request nonce and NO 'unsafe-inline'
+// on script-src (see server.js). Every executable inline <script> this generator emits
+// must therefore carry nonce="__CSP_NONCE__", which server.js stamps with the live
+// nonce at send time. We inject it centrally for ALL generated HTML here — one choke
+// point instead of per-tag — skipping non-executable <script type="application/ld+json">
+// data blocks (CSP does not gate those) and any script already carrying a nonce.
+const _writeFileSync = fs.writeFileSync.bind(fs);
+fs.writeFileSync = (file, data, ...rest) => {
+  if (typeof file === 'string' && file.endsWith('.html') && typeof data === 'string') {
+    data = data.replace(/<script(?![^>]*\b(?:type|nonce)=)/g, '<script nonce="__CSP_NONCE__"');
+  }
+  return _writeFileSync(file, data, ...rest);
+};
+
 // Guard: a syntax error in the client bundles renders a black screen at /app.
 // Fail the build loudly (so a broken deploy keeps the previous working container)
 // instead of shipping unparseable JS.
@@ -480,7 +494,7 @@ const pages = {
 <div class="card" id="apply" style="margin-top:24px;border-color:var(--gold);scroll-margin-top:84px">
   <h3 style="margin-top:0;font-size:22px">Apply to become a partner</h3>
   <p style="max-width:58ch">Tell us where you are and how you'd like to sell. We'll reach out to set you up — most partners are live the same day their first wholesale payment clears.</p>
-  <form class="applyf" id="papply" onsubmit="return kodaPartnerApply(event)" style="display:grid;gap:14px;max-width:600px;margin-top:6px">
+  <form class="applyf" id="papply" style="display:grid;gap:14px;max-width:600px;margin-top:6px">
     <input class="hp" type="text" name="company" tabindex="-1" autocomplete="off" aria-hidden="true">
     <div class="row2" style="display:grid;grid-template-columns:1fr 1fr;gap:14px">
       <label>Your name*<input name="name" required maxlength="120" placeholder="e.g. Amina Kabeya"></label>
@@ -520,6 +534,7 @@ function kodaPartnerApply(e){
     .catch(function(){btn.disabled=false;msg.style.color='#e2685a';msg.textContent='✗ Network error — please try again.';});
   return false;
 }
+document.getElementById('papply').addEventListener('submit', kodaPartnerApply);
 </script>
 `,
   }),
@@ -1089,7 +1104,7 @@ final url = jsonDecode(res.body)['checkout_url'];   // open in a WebView</pre>
 <div class="card" style="margin-top:16px">
 <h3>Send us a message</h3>
 <p style="color:var(--dim);font-size:14px;margin-bottom:14px">Fill this in and it goes to <code>koda@kodajnn.com</code>. We reply to the email you give us.</p>
-<form id="koda-contact" onsubmit="return kodaContactSubmit(event)" novalidate>
+<form id="koda-contact" novalidate>
   <div style="display:grid;gap:12px;max-width:560px">
     <div style="display:grid;grid-template-columns:1fr 1fr;gap:12px">
       <label style="display:block">Your name
@@ -1139,6 +1154,7 @@ function kodaContactSubmit(e){
     .finally(function(){ btn.disabled=false; btn.textContent=old; });
   return false;
 }
+document.getElementById('koda-contact').addEventListener('submit', kodaContactSubmit);
 </script>
 <p style="margin-top:18px">Groupe Nseya Digital / JNN Global Ltd · Kinshasa, DRC · <a href="/app#signup">or just start free — no card required</a>.</p>`,
   }),
