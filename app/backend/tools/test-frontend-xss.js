@@ -81,11 +81,12 @@ ok(safeColor('url(//evil/x)') === '', 'safeColor blocks url() value');
 ok(safeColor('expression(alert(1))') === '', 'safeColor blocks expression()');
 
 // ── 3. Sink-pattern invariants (tripwires against regressions) ────────────────
-// 3a. No URL-derived value interpolated into a single-quoted inline handler.
-ok(!/onclick="doSignup\('\$\{/.test(appJs), 'doSignup no longer interpolates into a single-quoted handler');
-ok(!/onclick="doReset\('\$\{/.test(appJs), 'doReset no longer interpolates into a single-quoted handler');
-ok(/onclick="doSignup\(\)"/.test(appJs), 'doSignup is called with no interpolated arg');
-ok(/onclick="doReset\(\)"/.test(appJs), 'doReset is called with no interpolated arg');
+// 3a. doSignup/doReset are invoked via delegation with NO interpolated argument
+//     (the URL-derived plan/token are read from hidden inputs, never a handler string).
+ok(/\$\{h\('doSignup'\)\}/.test(appJs), 'doSignup is a delegated action with no interpolated arg');
+ok(/\$\{h\('doReset'\)\}/.test(appJs), 'doReset is a delegated action with no interpolated arg');
+ok(!/doSignup\([^)]/.test(appJs.replace(/window\.doSignup = async \(plan\)/, '')), 'doSignup is never passed an inline argument');
+ok(!/doReset\([^)]/.test(appJs.replace(/window\.doReset = async \(token\)/, '')), 'doReset is never passed an inline argument');
 
 // 3b. Every dynamic href in app.js that carries a non-constant value goes through a guard.
 //     (Static SITE-nav `href="${h}"` is a server-authored constant and is exempt.)
@@ -104,6 +105,38 @@ ok(/setProperty\('--brand', bc\)/.test(payHtml), 'pay.html sets --brand only fro
 ok(/https\?:\\\/\\\/.*test\(String\(d\.redirect\)\)/.test(kodaJs.replace(/\s+/g, ' ')) ||
    /\/\^https\?:\\\/\\\/\/i\.test\(String\(d\.redirect\)\)/.test(kodaJs),
    'koda.js guards the postMessage redirect to http(s)');
+
+// ── 4. CSP nonce refactor — no inline handlers, nonce-only script-src ─────────
+const serverJs = fs.readFileSync(path.join(ROOT, 'backend', 'server.js'), 'utf8');
+const appHtml = fs.readFileSync(path.join(ROOT, 'frontend', 'app.html'), 'utf8');
+
+// 4a. The SPA must contain ZERO inline event-handler attributes — they are the one
+//     thing a script nonce cannot cover, so a single one would force 'unsafe-inline'
+//     back on. (Match on*=, but not legitimate addEventListener / data-on= / prose.)
+const inlineHandlers = (appJs.match(/\bon[a-z]+\s*=\s*"/g) || [])
+  .filter(s => !/^on[a-z]+=$/.test('')); // keep all; filter below by excluding known non-handlers
+const realHandlers = (appJs.match(/\bon(click|change|input|submit|blur|focus|keydown|keyup|mouseover|mouseout|load|error|wheel|scroll)\s*=\s*"/g) || []);
+ok(realHandlers.length === 0, 'app.js has zero inline on*= handlers (found ' + realHandlers.length + ')');
+void inlineHandlers;
+
+// 4b. The delegation layer + attribute helpers are present.
+ok(/const h = \(name, \.\.\.args\)/.test(appJs), 'app.js defines the h() delegation-attribute helper');
+ok(/const hOn = \(ev, name, \.\.\.args\)/.test(appJs), 'app.js defines hOn() for non-click events');
+ok(/function runAct\(ev, el\)/.test(appJs), 'app.js defines the runAct dispatcher');
+ok(/const ACT = \{/.test(appJs), 'app.js defines the built-in ACT allowlist');
+ok(/escA = \(s\) =>[\s\S]*?"'": '&#39;'/.test(appJs), 'escA() escapes the single quote for data-attr safety');
+
+// 4c. server.js serves a per-request nonce and drops 'unsafe-inline' off script-src
+//     for non-marketing responses (app + checkout), keeping it only for marketing.
+ok(/crypto\.randomBytes\(\d+\)\.toString\('base64'\)/.test(serverJs), 'server.js generates a per-request CSP nonce');
+ok(/script-src 'self' 'nonce-" \+ nonce \+ "'/.test(serverJs), "server.js uses a nonce in script-src (strict routes)");
+ok(/marketing\s*\n?\s*\?\s*"script-src 'self' 'unsafe-inline'"/.test(serverJs.replace(/\s+/g, ' ').replace(/ \? /g, '\n?')) ||
+   /marketing[\s\S]{0,40}script-src 'self' 'unsafe-inline'/.test(serverJs), 'server.js keeps unsafe-inline only for marketing');
+ok(/__CSP_NONCE__/.test(serverJs) && /replace\(\/__CSP_NONCE__\/g, nonce\)/.test(serverJs), 'server.js stamps the nonce into HTML bodies');
+
+// 4d. Inline <script> tags in served HTML carry the nonce placeholder.
+ok(/<script nonce="__CSP_NONCE__">/.test(appHtml), 'app.html inline script carries the nonce placeholder');
+ok(/<script nonce="__CSP_NONCE__">/.test(payHtml), 'pay.html inline script carries the nonce placeholder');
 
 console.log(`frontend-xss: ${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);

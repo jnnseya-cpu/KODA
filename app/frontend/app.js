@@ -262,6 +262,57 @@ const safeHref = (u) => {
   if (s === '' || /^(https?:|mailto:)/i.test(s) || /^[/#?]/.test(s)) return s;
   return '#';
 };
+// ── Event delegation (CSP: no inline on*= handlers) ──────────────────────────
+// The CSP serves this app with `script-src 'self' 'nonce-…'` and NO 'unsafe-inline',
+// which blocks every inline event-handler attribute (onclick=, onchange=, …). So the
+// UI declares behaviour with data-attributes instead, and a single delegated listener
+// dispatches it — no inline handler, nothing to inject into.
+//
+//   h('fnName', arg1, arg2)            → data-act + JSON args, fired on click
+//   hOn('change', 'fnName', arg1)      → same, fired on another event
+//   arg tokens: '@value' → el.value · '@checked' → el.checked · '@el' → the element
+//
+// The target is a built-in ACT (below) or a window.<name> function; it is called as
+// fn(...args, el, event). esc() does not escape the single quote, so JSON args use an
+// attribute-escaper that also neutralizes ' — the value is never placed in executable
+// context anyway, but we keep the attribute un-breakable.
+const escA = (s) => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const h = (name, ...args) => `data-act="${escA(name)}"${args.length ? ` data-a="${escA(JSON.stringify(args))}"` : ''}`;
+const hOn = (ev, name, ...args) => `${h(name, ...args)} data-on="${escA(ev)}"`;
+// Built-in actions — the handful of inline expressions the UI used to inline. Each is
+// an explicit, auditable entry; anything not here must be a real window.<name> function.
+const ACT = {
+  nav: (hash) => { location.hash = hash; },
+  copy: (textVal, msg) => { try { navigator.clipboard && navigator.clipboard.writeText(textVal); } catch (e) {} if (msg) toast(msg); },
+  sideToggle: () => { const s = document.getElementById('side'); if (s) s.classList.toggle('open'); },
+  selfSelect: (el) => { if (el && el.select) el.select(); },
+  pwaInstall: () => { if (window.kodaInstall) window.kodaInstall(); },
+  mmCheck: () => { if (window.__mmCheck) window.__mmCheck(); },
+  setText: (id, textVal) => { const el = document.getElementById(id); if (el) el.textContent = textVal; },
+  setDisplay: (id, val) => { const el = document.getElementById(id); if (el) el.style.display = val; },
+  whEvToggle: (el) => { const l = document.getElementById('whevlist'); if (l) l.style.display = el && el.checked ? 'none' : 'block'; },
+  route: () => { if (typeof route === 'function') route(); },
+};
+function runAct(ev, el) {
+  const name = el.getAttribute('data-act');
+  if (!name) return;
+  let args = [];
+  const raw = el.getAttribute('data-a');
+  if (raw) { try { args = JSON.parse(raw); } catch (e) { args = []; } }
+  args = args.map(a => a === '@value' ? el.value : a === '@checked' ? el.checked : a === '@el' ? el : a);
+  const fn = Object.prototype.hasOwnProperty.call(ACT, name) ? ACT[name] : (typeof window[name] === 'function' ? window[name] : null);
+  if (!fn) { console.warn('koda: no action', name); return; }
+  if (ev.type === 'submit') ev.preventDefault();
+  fn(...args, el, ev);
+}
+['click', 'change', 'input', 'submit'].forEach(tp => document.addEventListener(tp, (ev) => {
+  const el = ev.target.closest && ev.target.closest('[data-act]');
+  if (el && (el.getAttribute('data-on') || 'click') === tp) runAct(ev, el);
+}));
+document.addEventListener('focusout', (ev) => { // blur does not bubble → focusout is its delegated form
+  const el = ev.target.closest && ev.target.closest('[data-act]');
+  if (el && el.getAttribute('data-on') === 'blur') runAct(ev, el);
+});
 // Tiny inline-SVG sparkline (webhook activity), theme-safe (stroke uses a CSS var/color).
 function whSpark(arr, color = 'var(--gold)') {
   if (!Array.isArray(arr) || !arr.length) return '<span style="color:var(--dim);font-size:11px">no activity</span>';
@@ -417,27 +468,27 @@ function shell(active, title, sub, content) {
   root.innerHTML = `
   <div class="shell">
     <aside class="side" id="side">
-      <div class="logo" style="cursor:pointer" title="Dashboard" onclick="location.hash='#dashboard'"><span class="tick">✓</span>KODA</div>
+      <div class="logo" style="cursor:pointer" title="Dashboard" ${h('nav', `#dashboard`)}><span class="tick">✓</span>KODA</div>
       ${nav.map(([id, ic, label]) => id.startsWith('sec')
         ? `<div class="nav-sec">${label}</div>`
-        : `<button class="nav-item ${active === id ? 'on' : ''}" onclick="location.hash='#${id}'">
+        : `<button class="nav-item ${active === id ? 'on' : ''}" ${h('nav', `#${id}`)}>
              <span class="ic">${ic}</span>${label}
              ${id === 'comms' && ME.unread ? `<span class="nav-badge">${ME.unread}</span>` : ''}</button>`).join('')}
       <div style="margin-top:auto;padding:14px 12px;border-top:1px solid var(--line)">
         <div style="font-size:12.5px;font-weight:700">${esc(u.name)}</div>
         <div class="mono" style="font-size:10.5px;color:var(--dim)">${esc(m ? m.name : 'KODA staff')} · ${esc(u.role)}</div>
-        <button class="nav-item" style="padding:8px 0" onclick="logout()">→ ${t('logout')}</button>
+        <button class="nav-item" style="padding:8px 0" ${h('logout')}>→ ${t('logout')}</button>
       </div>
     </aside>
     <main class="main">
       <div class="topbar">
         <div style="display:flex;gap:12px;align-items:center">
-          <button class="burger" onclick="document.getElementById('side').classList.toggle('open')">☰</button>
+          <button class="burger" ${h('sideToggle')}>☰</button>
           <div><h1>${title}</h1>${sub ? `<div class="sub">${sub}</div>` : ''}</div>
         </div>
         <div style="display:flex;gap:10px;align-items:center">
           ${m ? `<span class="badge b-warn mono">${acuFmt(m.acu_balance)} ACU</span>` : ''}
-          <select class="lang-sel" onchange="setLang(this.value)">
+          <select class="lang-sel" ${hOn('change', 'setLang', '@value')}>
             <option value="" ${!LANG ? 'selected' : ''}>${t('auto')}</option>
             ${LANG_OPTIONS.map(([v, n]) => `<option value="${v}" ${LANG === v ? 'selected' : ''}>${n}</option>`).join('')}
           </select>
@@ -460,7 +511,7 @@ VIEWS.login = () => {
     <div class="field"><label>Email</label><input id="em" type="email" placeholder="you@business.com" autocomplete="username"></div>
     ${pwField('pw', '••••••••', 'current-password')}
     <div style="text-align:right;margin:-6px 0 12px"><a href="#forgot" style="color:var(--gold);font-size:12.5px">${t('forgot_pw')}</a></div>
-    <button class="btn btn-gold" style="width:100%" onclick="doLogin()">${t('signin')} →</button>
+    <button class="btn btn-gold" style="width:100%" ${h('doLogin')}>${t('signin')} →</button>
     <p style="margin-top:16px">No account? <a href="#signup" style="color:var(--gold)">${t('signup')}</a></p>`);
 };
 // OAuth-style connect landing: a plugin redirected the merchant here to APPROVE a
@@ -474,13 +525,13 @@ VIEWS.authorize = (params) => {
     try { sessionStorage.setItem('koda_return', location.hash); } catch {}
     root.innerHTML = authCard(`<h1>Connect to KODA</h1>
       <p>Sign in to approve this connection from <b>${esc(storeUrl || 'a store')}</b>.</p>
-      <button class="btn btn-gold" style="width:100%" onclick="location.hash='#login'">${t('signin')} →</button>`);
+      <button class="btn btn-gold" style="width:100%" ${h('nav', `#login`)}>${t('signin')} →</button>`);
     return;
   }
   root.innerHTML = authCard(`<h1>Connect ${esc(platform)}</h1>
     <p><b>${esc(storeUrl || 'A store')}</b> wants to connect to your KODA account${ME.merchant ? ' — <b>' + esc(ME.merchant.name) + '</b>' : ''}.</p>
     <div class="mono" style="font-size:12px;color:var(--dim);margin:12px 0;line-height:1.6">It will be able to <b>create payment intents</b> and <b>read receipts &amp; usage</b>. A scoped, revocable key is issued — <b>no master secret is shared</b>. Revoke anytime in Settings → Integrations.</div>
-    <button class="btn btn-gold" style="width:100%" onclick="doAuthorize()">Approve &amp; connect →</button>
+    <button class="btn btn-gold" style="width:100%" ${h('doAuthorize')}>Approve &amp; connect →</button>
     ${redirect ? `<p style="margin-top:12px;text-align:center"><a href="${esc(safeHref(redirect))}" style="color:var(--dim);font-size:12px">Cancel</a></p>` : ''}`);
 };
 window.doAuthorize = async () => {
@@ -507,7 +558,7 @@ VIEWS.signup = (params) => {
     <div class="field"><label>Mobile money number</label><input id="ph" placeholder="+243 ..."></div>
     ${pwField('pw', 'Choose a password', 'new-password')}
     <input id="planfield" type="hidden" value="${esc(params.get('plan') || '')}">
-    <button class="btn btn-gold" style="width:100%" onclick="doSignup()">${t('signup')} →</button>
+    <button class="btn btn-gold" style="width:100%" ${h('doSignup')}>${t('signup')} →</button>
     <p style="margin-top:16px"><a href="#login" style="color:var(--gold)">${t('signin')}</a></p>`);
 };
 // password input with a show/hide (eye) toggle
@@ -515,7 +566,7 @@ function pwField(id, ph = '••••••••', ac = 'current-password') {
   return `<div class="field"><label>Password</label>
     <div style="position:relative">
       <input id="${id}" type="password" placeholder="${ph}" autocomplete="${ac}" style="width:100%;padding-right:44px">
-      <button type="button" onclick="togglePw('${id}',this)" aria-label="Show password"
+      <button type="button" ${h('togglePw', id, '@el')} aria-label="Show password"
         style="position:absolute;right:6px;top:50%;transform:translateY(-50%);background:none;border:0;cursor:pointer;font-size:17px;line-height:1;color:var(--dim);padding:4px" aria-label="Show password">${svgi('eye')}</button>
     </div></div>`;
 }
@@ -531,7 +582,7 @@ VIEWS.forgot = () => {
   root.innerHTML = authCard(`
     <h1>${t('forgot_pw')}</h1><p>${t('forgot_sub')}</p>
     <div class="field"><label>Email</label><input id="fem" type="email" placeholder="you@business.com" autocomplete="username"></div>
-    <button class="btn btn-gold" style="width:100%" onclick="doForgot()">${t('send_reset')}</button>
+    <button class="btn btn-gold" style="width:100%" ${h('doForgot')}>${t('send_reset')}</button>
     <div id="fg-out" style="margin-top:14px"></div>
     <p style="margin-top:16px"><a href="#login" style="color:var(--gold)">← ${t('signin')}</a></p>`);
 };
@@ -550,7 +601,7 @@ VIEWS.reset = (params) => {
     ${token ? '' : `<div class="badge b-bad" style="margin-bottom:12px">No reset token — open the link from your email.</div>`}
     ${pwField('rpw', 'New password', 'new-password')}
     <input id="rtokenfield" type="hidden" value="${esc(token)}">
-    <button class="btn btn-gold" style="width:100%" onclick="doReset()" ${token ? '' : 'disabled'}>${t('reset_pw')}</button>
+    <button class="btn btn-gold" style="width:100%" ${h('doReset')} ${token ? '' : 'disabled'}>${t('reset_pw')}</button>
     <div id="rs-out" style="margin-top:14px"></div>
     <p style="margin-top:16px"><a href="#login" style="color:var(--gold)">← ${t('signin')}</a></p>`);
 };
@@ -646,7 +697,7 @@ function upgradeNudge(d) {
     <span style="display:inline-flex">${svgi('up')}</span>
     <div style="flex:1;min-width:200px;font-size:13px;line-height:1.45">${msg}${near ? ` <span class="mono" style="color:var(--dim)">· ${pct}% used</span>` : ''}</div>
     <a class="btn btn-gold" href="#pricing" style="width:auto;padding:8px 15px;font-size:13px">See plans →</a>
-    <button onclick="dismissUpsell(this)" aria-label="Dismiss" style="background:none;border:0;color:var(--dim);font-size:18px;line-height:1;cursor:pointer;padding:2px 4px">×</button>
+    <button ${h('dismissUpsell', '@el')} aria-label="Dismiss" style="background:none;border:0;color:var(--dim);font-size:18px;line-height:1;cursor:pointer;padding:2px 4px">×</button>
   </div>`;
 }
 window.dismissUpsell = (btn) => { try { sessionStorage.setItem('koda_upsell_dismissed', '1'); } catch {} const c = btn.closest('div'); if (c) c.remove(); };
@@ -683,7 +734,7 @@ VIEWS.dashboard = async () => {
   <div class="card" style="margin-top:14px"><h3>${t('d_quick')}</h3>
     <div style="display:flex;gap:10px;flex-wrap:wrap">
       <input id="qref" placeholder="${t('reference')} — e.g. OM.260717.1402.G34410" style="flex:1;min-width:240px;background:var(--ink);border:1px solid var(--line-strong);border-radius:9px;color:var(--text);padding:11px 13px;font-family:var(--mono)">
-      <button class="btn btn-gold" onclick="quickVerify()">${t('verify_btn')}</button>
+      <button class="btn btn-gold" ${h('quickVerify')}>${t('verify_btn')}</button>
       <a class="btn btn-ghost" href="#verify">${t('verify_title')} →</a>
     </div>
   </div>`);
@@ -707,9 +758,9 @@ VIEWS.verify = async () => {
       <input id="ref" placeholder="OM.260717.1432.A88213" autocomplete="off">
       <input id="amt" placeholder="${t('expected_amount')}" inputmode="numeric">
       <div style="display:flex;gap:10px;flex-wrap:wrap">
-        <button class="btn btn-gold" onclick="consoleVerify(false)">✓ ${t('verify_btn')}</button>
-        <button class="btn btn-ghost" style="color:var(--paper-ink);border-color:rgba(36,31,20,.25)" onclick="pickShot()">${svgi('camera')}${t('v_screenshot')}</button>
-        <input type="file" id="shotfile" accept="image/*" capture="environment" style="display:none" onchange="onShotFile(this)">
+        <button class="btn btn-gold" ${h('consoleVerify', false)}>✓ ${t('verify_btn')}</button>
+        <button class="btn btn-ghost" style="color:var(--paper-ink);border-color:rgba(36,31,20,.25)" ${h('pickShot')}>${svgi('camera')}${t('v_screenshot')}</button>
+        <input type="file" id="shotfile" accept="image/*" capture="environment" style="display:none" ${hOn('change', 'onShotFile', '@el')}>
       </div>
     </div>
     <div class="verdict" id="verdict"></div>
@@ -719,7 +770,7 @@ VIEWS.verify = async () => {
     <div class="mono" style="font-size:12px;color:var(--dim);margin:6px 0 10px;line-height:1.5">${t('paste_sms_h')}</div>
     <textarea id="smsraw" rows="3" placeholder="Vous avez recu 25 000 FC de Marie Kalala (0812345678). Ref: OM4F2K9. Solde: 312 500"
       style="width:100%;background:var(--ink);border:1px solid var(--line-strong);border-radius:8px;color:var(--text);padding:10px 12px;font-family:var(--mono);font-size:12px;resize:vertical"></textarea>
-    <div style="margin-top:10px"><button class="btn btn-gold" onclick="verifySms(this)">${svgi('inbox')}${t('paste_sms_btn')}</button></div>
+    <div style="margin-top:10px"><button class="btn btn-gold" ${h('verifySms', '@el')}>${svgi('inbox')}${t('paste_sms_btn')}</button></div>
     <div class="verdict" id="smsverdict"></div>
   </div>
   ${isSandbox() ? `<div class="card" style="margin-top:14px"><h3>${t('v_sandbox')} <span class="badge b-warn" style="float:right">sandbox</span></h3>
@@ -814,7 +865,7 @@ VIEWS.feed = async () => {
     <span class="mono" style="font-size:11px;color:var(--dim)">${t('f_inject_label')}</span>
     <input id="raw" placeholder='Vous avez recu 25 000 FC de ALICE K (+243897721). Ref: OM.260717.1500.H12345. Solde: 400 500'
       style="flex:1;min-width:260px;background:var(--ink);border:1px solid var(--line-strong);border-radius:8px;color:var(--text);padding:9px 12px;font-family:var(--mono);font-size:12px">
-    <button class="btn btn-gold btn-sm" onclick="injectSms()">${t('f_inject')}</button>
+    <button class="btn btn-gold btn-sm" ${h('injectSms')}>${t('f_inject')}</button>
   </div>` : ''}
   <div class="card" style="margin-top:14px">
     ${rows.map(s => `
@@ -825,7 +876,7 @@ VIEWS.feed = async () => {
         <div class="m">${esc(s.ref_code || '—')} · ${esc(s.operator)} · ${when(s.received_at)}${s.balance_after ? ` · bal ${fmt(s.balance_after)}` : ''}</div></div>
         <div class="amt">${s.amount ? '+' + fmt(s.amount) : ''}</div>
         ${(!s.quarantined && !s.matched_intent_id && s.ref_code && s.amount != null)
-          ? `<button class="btn btn-gold btn-sm" style="margin-left:10px" onclick="confirmFeed('${s.id}', this)">${t('confirm_pay')}</button>` : ''}
+          ? `<button class="btn btn-gold btn-sm" style="margin-left:10px" ${h('confirmFeed', s.id, '@el')}>${t('confirm_pay')}</button>` : ''}
       </div>`).join('') || '<div class="empty">'+t('f_empty')+'</div>'}
   </div>
   <div style="text-align:center;margin-top:14px">
@@ -899,7 +950,7 @@ VIEWS.disputes = async () => {
   <div class="card" style="display:flex;gap:10px;flex-wrap:wrap">
     <input id="dref" placeholder="${t('reference')}" style="flex:1;min-width:200px;background:var(--ink);border:1px solid var(--line-strong);border-radius:8px;color:var(--text);padding:10px 12px;font-family:var(--mono);font-size:12.5px">
     <input id="dwhy" placeholder="${t('dsp_claim')}" style="flex:2;min-width:220px;background:var(--ink);border:1px solid var(--line-strong);border-radius:8px;color:var(--text);padding:10px 12px;font-size:13px">
-    <button class="btn btn-gold btn-sm" onclick="openDispute()">${t('dsp_open')}</button>
+    <button class="btn btn-gold btn-sm" ${h('openDispute')}>${t('dsp_open')}</button>
   </div>
   ${rows.map(d => `<div class="card" style="margin-top:12px">
     <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap">
@@ -910,9 +961,9 @@ VIEWS.disputes = async () => {
     </div>
     <div class="codebox" style="margin-top:10px">${esc(JSON.stringify(JSON.parse(d.evidence || '{}'), null, 2))}</div>
     ${d.status === 'open' ? `<div style="display:flex;gap:8px;margin-top:12px">
-      <button class="btn btn-gold btn-sm" onclick="resolveDispute('${d.id}','accepted')">${t('dsp_accept')}</button>
-      <button class="btn btn-danger btn-sm" onclick="resolveDispute('${d.id}','rejected')">${t('dsp_reject')}</button>
-      <button class="btn btn-ghost btn-sm" onclick="resolveDispute('${d.id}','escalated')">${t('dsp_escalate')}</button></div>` : ''}
+      <button class="btn btn-gold btn-sm" ${h('resolveDispute', d.id, 'accepted')}>${t('dsp_accept')}</button>
+      <button class="btn btn-danger btn-sm" ${h('resolveDispute', d.id, 'rejected')}>${t('dsp_reject')}</button>
+      <button class="btn btn-ghost btn-sm" ${h('resolveDispute', d.id, 'escalated')}>${t('dsp_escalate')}</button></div>` : ''}
   </div>`).join('') || '<div class="empty">'+t('dsp_none')+'</div>'}`);
 };
 window.openDispute = async () => {
@@ -943,13 +994,13 @@ VIEWS.accounts = async () => {
   <div class="card"><h3>${t('acc_add')}</h3>
     <p style="font-size:13px;color:var(--dim)">${t('acc_add_p')}</p>
     <div style="display:grid;gap:8px;grid-template-columns:1fr 1fr;max-width:680px">
-      <select id="na-country" onchange="naFillOps()" style="background:var(--ink);border:1px solid var(--line-strong);border-radius:8px;color:var(--text);padding:10px">
+      <select id="na-country" ${hOn('change', 'naFillOps')} style="background:var(--ink);border:1px solid var(--line-strong);border-radius:8px;color:var(--text);padding:10px">
         ${countries.map(c => `<option value="${esc(c.cc)}"${c.cc === homeCC ? ' selected' : ''}>${esc(c.label)}</option>`).join('')}
       </select>
       <select id="na-code" style="background:var(--ink);border:1px solid var(--line-strong);border-radius:8px;color:var(--text);padding:10px"></select>
       <input id="na-ident" placeholder="${t('acc_num_ph')}" style="background:var(--ink);border:1px solid var(--line-strong);border-radius:8px;color:var(--text);padding:10px">
       <input id="na-name" placeholder="${t('acc_holder_ph')}" style="background:var(--ink);border:1px solid var(--line-strong);border-radius:8px;color:var(--text);padding:10px">
-      <button class="btn btn-gold" onclick="connectAccount()">${t('acc_connect')}</button>
+      <button class="btn btn-gold" ${h('connectAccount')}>${t('acc_connect')}</button>
     </div><div id="na-out" style="margin-top:10px"></div>
     <p style="font-size:12px;color:var(--dim);margin-top:8px">Pick your country, then the operator — only SMS-verifiable networks are listed. Full <a href="/coverage" target="_blank" style="color:var(--gold)">coverage page</a> →</p></div>
   <div class="card tbl-wrap" style="margin-top:14px"><h3>${t('acc_yours')} (${fmt(accts.length)})</h3>
@@ -958,15 +1009,15 @@ VIEWS.accounts = async () => {
       <td><b>${esc(opName(a.network_code))}</b>${a.ownership_status === 'VERIFIED' ? ` <span class="badge b-ok" style="font-size:9px" title="${t('acc_verified')}">✓</span>` : ''}</td>
       <td class="mono">${esc(a.account_identifier || a.masked || '—')}</td>
       <td>${esc(a.account_holder_name || '—')}</td>
-      <td><span onclick="toggleAccount('${a.id}','${a.activation_status}')" title="${on ? t('acc_on') : t('acc_off')}" style="cursor:pointer;display:inline-flex;align-items:center;width:44px;height:24px;border-radius:999px;padding:2px;background:${on ? 'var(--gold)' : 'var(--line-strong)'};transition:background .15s"><span style="width:20px;height:20px;border-radius:50%;background:#fff;display:block;transform:translateX(${on ? '20px' : '0'});transition:transform .15s"></span></span></td>
+      <td><span ${h('toggleAccount', a.id, a.activation_status)} title="${on ? t('acc_on') : t('acc_off')}" style="cursor:pointer;display:inline-flex;align-items:center;width:44px;height:24px;border-radius:999px;padding:2px;background:${on ? 'var(--gold)' : 'var(--line-strong)'};transition:background .15s"><span style="width:20px;height:20px;border-radius:50%;background:#fff;display:block;transform:translateX(${on ? '20px' : '0'});transition:transform .15s"></span></span></td>
       <td style="white-space:nowrap;text-align:right">
-        <button class="btn btn-ghost btn-sm" title="${t('acc_edit')}" onclick="editAccount('${a.id}')">${svgi('edit')}</button>
-        <button class="btn btn-ghost btn-sm" title="${t('acc_remove')}" onclick="deleteAccount('${a.id}')">${svgi('trash')}</button></td></tr>`; }).join('')}
+        <button class="btn btn-ghost btn-sm" title="${t('acc_edit')}" ${h('editAccount', a.id)}>${svgi('edit')}</button>
+        <button class="btn btn-ghost btn-sm" title="${t('acc_remove')}" ${h('deleteAccount', a.id)}>${svgi('trash')}</button></td></tr>`; }).join('')}
     </table>` : '<p style="color:var(--dim);font-size:13px">'+t('acc_none')+'</p>'}</div>
   <div class="card" style="margin-top:14px"><h3>${t('acc_would_see')}</h3>
     ${liveAccts.length ? liveAccts.map(a => `<div style="display:flex;justify-content:space-between;align-items:center;font-size:13px;padding:5px 0"><span><b>${esc(opName(a.network_code))}</b> <span class="mono" style="color:var(--dim)">${esc(a.account_identifier || a.masked || '')}</span></span><span class="badge b-ok">${t('acc_at_checkout')}</span></div>`).join('') : '<p style="color:var(--dim);font-size:13px">'+t('acc_none_live2')+'</p>'}
     <div style="margin-top:10px;padding:10px 12px;border-radius:8px;background:var(--ink);font-size:12px;border:1px solid var(--line-strong);color:var(--dim);line-height:1.5">
-      ${deviceOnline ? '✅ ' + t('acc_sentinel_on') : '⚠️ ' + t('acc_sentinel_off') + ` <a onclick="location.hash='#verify'" style="color:var(--gold);cursor:pointer">${t('acc_paste_cta')}</a> · <a onclick="location.hash='#devices'" style="color:var(--gold);cursor:pointer">${t('dev_get_app')}</a>`}
+      ${deviceOnline ? '✅ ' + t('acc_sentinel_on') : '⚠️ ' + t('acc_sentinel_off') + ` <a ${h('nav', `#verify`)} style="color:var(--gold);cursor:pointer">${t('acc_paste_cta')}</a> · <a ${h('nav', `#devices`)} style="color:var(--gold);cursor:pointer">${t('dev_get_app')}</a>`}
     </div></div>`);
   naFillOps();                                     // populate operators for the pre-selected (home) country
 };
@@ -1025,7 +1076,7 @@ VIEWS.kd = async () => {
   <div class="card" style="margin-top:14px"><h3>Buy ACU float (wholesale)</h3>
     <p style="font-size:13px;color:var(--dim)">Prepay a block of ACU at your wholesale rate; you resell it to merchants near you.</p>
     <div style="display:flex;gap:8px;flex-wrap:wrap"><input id="kd-block" type="number" placeholder="ACU block (e.g. 5000)" style="flex:1;min-width:160px;background:var(--ink);border:1px solid var(--line-strong);border-radius:8px;color:var(--text);padding:10px">
-      <button class="btn btn-gold" onclick="kdBuy()">Buy float</button></div><div id="kd-out" style="margin-top:10px"></div></div>
+      <button class="btn btn-gold" ${h('kdBuy')}>Buy float</button></div><div id="kd-out" style="margin-top:10px"></div></div>
   <div class="card tbl-wrap" style="margin-top:14px"><h3>Recent sales</h3>
     ${(sales.sales || []).length ? `<table class="tbl"><tr><th>When</th><th class="num">ACU</th><th class="num">$</th><th>Status</th></tr>
     ${sales.sales.map(s => `<tr><td>${when(s.created_at)}</td><td class="num">${fmt(s.acu_amount)}</td><td class="num">$${fmt(s.total_usd)}</td><td><span class="badge ${s.status === 'settled' ? 'b-ok' : 'b-info'}">${esc(s.status)}</span></td></tr>`).join('')}
@@ -1058,10 +1109,10 @@ VIEWS.reseller = async () => {
   <div class="card" style="margin-top:14px"><h3>Buy voucher inventory (wholesale)</h3>
     <p style="font-size:13px;color:var(--dim)">Prepay a block of ACU inventory at your wholesale rate (<b>${info.wholesale_pct || 80}% of retail ≈ $${info.wholesale_usd_per_acu || '0.026'}/ACU</b>). Every voucher you issue draws it down — you can never issue ACU you haven't paid for.</p>
     <div style="display:flex;gap:8px;flex-wrap:wrap"><input id="rsc-block" type="number" placeholder="ACU block (e.g. 5000)" style="flex:1;min-width:160px;background:var(--ink);border:1px solid var(--line-strong);border-radius:8px;color:var(--text);padding:10px">
-      <button class="btn btn-gold" onclick="resellerBuy()">Buy inventory</button></div><div id="rsc-buy" style="margin-top:10px"></div></div>
+      <button class="btn btn-gold" ${h('resellerBuy')}>Buy inventory</button></div><div id="rsc-buy" style="margin-top:10px"></div></div>
   <div class="card" style="margin-top:14px"><h3>Issue a voucher batch</h3>
     <div style="display:grid;gap:8px;grid-template-columns:1fr 1fr;max-width:520px">
-      <select id="rsc-product" onchange="rscToggle()" style="grid-column:1/-1;background:var(--ink);border:1px solid var(--line-strong);border-radius:8px;color:var(--text);padding:10px">
+      <select id="rsc-product" ${hOn('change', 'rscToggle')} style="grid-column:1/-1;background:var(--ink);border:1px solid var(--line-strong);border-radius:8px;color:var(--text);padding:10px">
         <option value="acu">ACU credit voucher</option>
         <option value="boutique">Subscription — Boutique ($6.25 street · you keep 20%)</option>
         <option value="commerce">Subscription — Commerce ($25 street · you keep 20%)</option>
@@ -1070,7 +1121,7 @@ VIEWS.reseller = async () => {
       </select>
       <input id="rsc-acu" type="number" placeholder="ACU per voucher (e.g. 100)" style="background:var(--ink);border:1px solid var(--line-strong);border-radius:8px;color:var(--text);padding:10px">
       <input id="rsc-qty" type="number" placeholder="Quantity (e.g. 10)" style="background:var(--ink);border:1px solid var(--line-strong);border-radius:8px;color:var(--text);padding:10px">
-      <button class="btn btn-gold" onclick="resellerIssue()" style="grid-column:1/-1">Issue &amp; activate batch</button>
+      <button class="btn btn-gold" ${h('resellerIssue')} style="grid-column:1/-1">Issue &amp; activate batch</button>
     </div>
     <p style="font-size:12px;color:var(--dim);margin:8px 0 0">Sell ACU credit or a <b>monthly subscription</b>. PINs are shown <b>once</b> — copy or download them, then hand one to each merchant. They redeem it in Billing → Redeem voucher; a subscription PIN activates that plan for 30 days.</p>
     <div id="rsc-out" style="margin-top:12px"></div></div>
@@ -1078,7 +1129,7 @@ VIEWS.reseller = async () => {
     ${(bs.batches || []).length ? `<table class="tbl"><tr><th>Batch</th><th>Product</th><th class="num">ACU</th><th>Lock</th><th class="num">Total</th><th>Dormant/Active/Redeemed</th><th></th></tr>
     ${bs.batches.map(b => `<tr><td class="mono" style="font-size:11px">${esc(b.batch_id)}</td><td>${b.plan_key ? `<span class="badge b-info">${esc(b.plan_key)} plan</span>` : 'ACU'}</td><td class="num">${fmt(b.acu_amount)}</td><td class="mono">${esc(b.country_lock || '—')}</td><td class="num">${fmt(b.n)}</td>
       <td class="mono" style="font-size:12px">${fmt(b.dormant)}/${fmt(b.active)}/${fmt(b.redeemed)}</td>
-      <td style="white-space:nowrap">${b.dormant > 0 ? `<button class="btn btn-gold btn-sm" onclick="resellerActivate('${esc(b.batch_id)}')">activate</button> ` : ''}${(b.dormant > 0 || b.active > 0) ? `<button class="btn btn-danger btn-sm" onclick="resellerVoid('${esc(b.batch_id)}')">void</button>` : ''}</td></tr>`).join('')}
+      <td style="white-space:nowrap">${b.dormant > 0 ? `<button class="btn btn-gold btn-sm" ${h('resellerActivate', b.batch_id)}>activate</button> ` : ''}${(b.dormant > 0 || b.active > 0) ? `<button class="btn btn-danger btn-sm" ${h('resellerVoid', b.batch_id)}>void</button>` : ''}</td></tr>`).join('')}
     </table>` : '<p style="color:var(--dim);font-size:13px">No batches yet. Buy inventory, then issue your first batch.</p>'}</div>`);
 };
 window.resellerBuy = async () => {
@@ -1114,9 +1165,9 @@ window.resellerIssue = async () => {
       <div class="badge b-warn" style="display:block;line-height:1.5;white-space:normal;margin-bottom:10px">⚠️ Shown once — capture now. Hand one PIN to each merchant; they redeem it in Billing → Redeem voucher (each PIN = ${what}).</div>
       <div class="mono" style="font-size:13px;line-height:1.9;word-break:break-all;max-height:240px;overflow:auto;background:var(--ink);border:1px solid var(--line-strong);border-radius:8px;padding:12px">${pins.map(esc).join('<br>')}</div>
       <div style="display:flex;gap:8px;margin-top:10px;flex-wrap:wrap">
-        <button class="btn btn-gold btn-sm" onclick="copyPins()">Copy all PINs</button>
-        <button class="btn btn-ghost btn-sm" onclick="downloadPins('${esc(r.batch_id || '')}','${stamp}')">Download .csv</button>
-        <button class="btn btn-ghost btn-sm" onclick="route()">Done</button>
+        <button class="btn btn-gold btn-sm" ${h('copyPins')}>Copy all PINs</button>
+        <button class="btn btn-ghost btn-sm" ${h('downloadPins', r.batch_id || '', stamp)}>Download .csv</button>
+        <button class="btn btn-ghost btn-sm" ${h('route')}>Done</button>
       </div></div>`;
   } catch (e) { out.innerHTML = `<div class="badge b-bad">✗ ${esc(e.message)}${e.status === 409 ? ' — buy more inventory first' : ''}</div>`; }
 };
@@ -1135,7 +1186,7 @@ VIEWS.devices = async () => {
       <option value="orange_cd">Orange Money</option><option value="mpesa_cd">M-Pesa</option>
       <option value="airtel_cd">Airtel Money</option><option value="africell_cd">Africell Money</option>
       <option value="mtn_momo">MTN MoMo</option><option value="wave">Wave</option></select>
-    <button class="btn btn-gold btn-sm" onclick="enrollDevice()">${t('enroll_device')}</button>
+    <button class="btn btn-gold btn-sm" ${h('enrollDevice')}>${t('enroll_device')}</button>
     <a class="btn btn-ghost btn-sm" href="/sentinel" target="_blank" rel="noopener">${t('dev_get_app')}</a>
   </div>
   <div id="device-out"></div>
@@ -1155,7 +1206,7 @@ VIEWS.devices = async () => {
         ${d.enrol_code ? `<dt>enrol code</dt><dd class="mono" style="color:var(--gold)">${esc(d.enrol_code)}</dd>` : ''}
       </dl>
       ${notif ? `<div style="margin-top:10px;font-size:11.5px;color:var(--dim);background:var(--ink);border:1px solid var(--line-strong);border-radius:8px;padding:9px 11px;line-height:1.5">⚠ ${t('dev_notif_tip')}</div>` : ''}
-      ${d.status !== 'revoked' ? `<button class="btn btn-danger btn-sm" style="margin-top:12px" onclick="revokeDevice('${d.id}')">${t('revoke')}</button>` : ''}
+      ${d.status !== 'revoked' ? `<button class="btn btn-danger btn-sm" style="margin-top:12px" ${h('revokeDevice', d.id)}>${t('revoke')}</button>` : ''}
     </div>`; }).join('') || '<div class="empty">'+t('dev_none')+'</div>'}
   </div>`);
 };
@@ -1167,7 +1218,7 @@ window.enrollDevice = async () => {
     <p style="font-size:13px;color:var(--dim);margin:6px 0">In the KODA Sentinel app on that phone, paste this pairing token into "…or paste the pairing token", then tap <b>PAIR THIS PHONE</b>.</p>
     <div style="font-size:12px;color:var(--dim);margin-top:8px">Pairing token</div>
     <div class="codebox" style="border-color:var(--gold);word-break:break-all">${esc(r.device_token)}</div>
-    <button class="btn btn-ghost btn-sm" onclick="navigator.clipboard&&navigator.clipboard.writeText('${esc(r.device_token)}');toast('✓ token copied')">Copy token</button>
+    <button class="btn btn-ghost btn-sm" ${h('copy', r.device_token, '✓ token copied')}>Copy token</button>
     <div style="font-size:12px;color:var(--dim);margin-top:12px">Or scan/paste this QR link</div>
     <div class="codebox" style="word-break:break-all">${esc(r.qr)}</div>
     <p style="font-size:12px;color:var(--dim);margin-top:8px">Enrol code: <span class="mono" style="color:var(--gold)">${esc(r.enrol_code)}</span> · after pairing, grant the SMS permission when Android asks.</p></div>`;
@@ -1197,7 +1248,7 @@ VIEWS.pricing = async () => {
     const up = rank(p.id) > rank(current);
     const cta = isCur ? `<button class="btn btn-ghost" style="width:100%" disabled>${t('pr_current')}</button>`
       : p.id === 'enterprise' ? `<a class="btn btn-gold" style="width:100%" href="/contact" target="_blank" rel="noopener">${t('pr_talk')}</a>`
-      : `<button class="btn ${up ? 'btn-gold' : 'btn-ghost'}" style="width:100%" onclick="choosePlan('${p.id}')">${up ? t('pr_upgrade') : t('pr_switch')} ${esc(p.label)} →</button>`;
+      : `<button class="btn ${up ? 'btn-gold' : 'btn-ghost'}" style="width:100%" ${h('choosePlan', p.id)}>${up ? t('pr_upgrade') : t('pr_switch')} ${esc(p.label)} →</button>`;
     return `<div class="card" style="${isCur ? 'border-color:var(--gold)' : ''};display:flex;flex-direction:column;gap:10px">
       <div style="display:flex;align-items:baseline;justify-content:space-between">
         <h3 style="margin:0">${esc(p.label)}</h3>${isCur ? '<span class="badge b-ok">'+t('pr_current_badge')+'</span>' : ''}</div>
@@ -1232,14 +1283,14 @@ VIEWS.billing = async () => {
   </div>
   <div class="card" style="margin-top:14px"><h3>${t('topup')} — ${t('bl_topup_suffix')}</h3>
     <div style="display:flex;gap:10px;flex-wrap:wrap">
-      ${b.packs.map(p => `<button class="btn btn-ghost" onclick="topupPay(${p.acu},${p.usd})">$${p.usd} → ${fmt(p.acu)} ACU</button>`).join('')}
+      ${b.packs.map(p => `<button class="btn btn-ghost" ${h('topupPay', p.acu, p.usd)}>$${p.usd} → ${fmt(p.acu)} ACU</button>`).join('')}
     </div>
     <div id="topup-out" style="margin-top:14px"></div>
   </div>
   <div class="card" style="margin-top:14px"><h3>${t('redeem_voucher')}</h3>
     <p style="font-size:13px;color:var(--dim)">${t('bl_voucher_p')}</p>
     <div style="display:flex;gap:8px;flex-wrap:wrap"><input id="vpin" placeholder="KODA-CD-XXXX-XXXX-XXXX" style="flex:1;min-width:220px;background:var(--ink);border:1px solid var(--line-strong);border-radius:8px;color:var(--text);padding:10px" class="mono">
-      <button class="btn btn-gold" onclick="redeemVoucher()">${t('redeem_voucher')}</button></div>
+      <button class="btn btn-gold" ${h('redeemVoucher')}>${t('redeem_voucher')}</button></div>
     <div id="voucher-out" style="margin-top:10px"></div></div>
   <div class="card" style="margin-top:14px"><h3>${t('bl_distributor')}</h3>
     <p style="font-size:13px;color:var(--dim)">${t('bl_distributor_p')}</p>
@@ -1247,7 +1298,7 @@ VIEWS.billing = async () => {
       <a class="btn btn-ghost" href="#kd">${t('kd_console')} →</a>
       <a class="btn btn-ghost" href="#reseller">Reseller console →</a></div></div>
   <div class="card" style="margin-top:14px"><h3>${t('change_plan')}</h3>
-    <div class="pill-row">${plans.map(p => `<button class="pill ${b.plan.label.toLowerCase() === p ? 'on' : ''}" onclick="setPlan('${p}')">${p}</button>`).join('')}</div>
+    <div class="pill-row">${plans.map(p => `<button class="pill ${b.plan.label.toLowerCase() === p ? 'on' : ''}" ${h('setPlan', p)}>${p}</button>`).join('')}</div>
     <div class="mono" style="font-size:11.5px;color:var(--dim)">Marché $0 · Boutique $5 · Commerce $20 · Plateforme $100 · Scale $400 · Enterprise custom — volume discount: $0.0588/verif → $0.05 at Scale. Marché is Door 1.</div>
     <p style="margin-top:8px"><a href="#pricing" style="color:var(--gold);font-size:13px">${t('bl_see_all')}</a></p>
     <div id="plan-pay" style="margin-top:12px"></div>
@@ -1277,7 +1328,7 @@ window.topupPay = async (acu, usd) => {
     const m = await api(`/app/billing/methods?amount_acu=${acu}${usd ? '&usd=' + usd : ''}`);
     out.innerHTML = `<div class="card" style="border-color:var(--gold)"><h3>Buy ${fmt(acu)} ACU${usd ? ` for $${fmt(usd)}` : ''} — choose how to pay</h3>
       <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:8px">
-        ${m.methods.map(mth => `<button class="btn ${mth.available === false ? 'btn-ghost' : 'btn-gold'}" ${mth.available === false ? 'disabled' : ''} onclick="collectTopup(${acu},${usd || 0},'${mth.rail}')">
+        ${m.methods.map(mth => `<button class="btn ${mth.available === false ? 'btn-ghost' : 'btn-gold'}" ${mth.available === false ? 'disabled' : ''} ${h('collectTopup', acu, usd || 0, mth.rail)}>
           ${esc(mth.label || mth.rail)}${mth.quote ? ` — $${fmt(mth.quote.total_usd)}` : ''}${mth.available === false ? ' (not set up)' : ''}</button>`).join('')}
       </div>
       <p style="font-size:12px;color:var(--dim);margin-top:8px">For the pilot, use <b>KODA Mobile Money</b>. Card/other rails activate when you add their provider keys.</p>
@@ -1295,7 +1346,7 @@ function mmPanel(s, label, statusHtml) {
   const rows = nums.map(n => `<div style="display:flex;justify-content:space-between;align-items:center;gap:10px;padding:9px 11px;border:1px solid var(--line-strong);border-radius:8px;margin-top:6px">
     <div style="min-width:0"><div style="font-size:12px;color:var(--dim)">${esc(opName(n.operator))}${n.label ? ' · ' + esc(n.label) : ''}</div>
       <div class="mono" style="font-size:15px;word-break:break-all">${esc(n.msisdn)}</div></div>
-    <button class="btn btn-ghost btn-sm" onclick="navigator.clipboard&&navigator.clipboard.writeText('${esc(n.msisdn)}');toast('✓ number copied')">Copy</button>
+    <button class="btn btn-ghost btn-sm" ${h('copy', n.msisdn, '✓ number copied')}>Copy</button>
   </div>`).join('');
   return `<div class="card"><h3 class="ok">Pay by mobile money</h3>
     <p style="font-size:14px">Send exactly ${amt} to <b>any one</b> of your KODA numbers below — use the operator that matches your wallet.</p>
@@ -1309,7 +1360,7 @@ function mmWaitAndPoll(boxId, s, label) {
   if (!box) return;
   const id = s.reference || s.topup_id;
   let tries = 0, done = false;
-  const btn = `<button class="btn btn-ghost btn-sm" onclick="window.__mmCheck&&window.__mmCheck()">I've paid — check now</button>`;
+  const btn = `<button class="btn btn-ghost btn-sm" ${h('mmCheck')}>I've paid — check now</button>`;
   const setStatus = (html) => { const el = document.getElementById('mm-status'); if (el) el.innerHTML = html; };
   box.innerHTML = mmPanel(s, label, `<span class="badge b-warn">⏳ Waiting for your payment…</span> ${btn}`);
   const check = async (manual) => {
@@ -1361,7 +1412,7 @@ pay ${r.pack.usd ? '$' + r.pack.usd : ''} → ${r.pay_to.map(p => `${esc(p.opera
 then submit the confirmation code:</div>
     <div style="display:flex;gap:10px;margin-top:10px;flex-wrap:wrap">
       <input id="tref" placeholder="Confirmation code — try TEST-OK-${r.pack.usd * 2800}" style="flex:1;min-width:220px;background:var(--ink);border:1px solid var(--line-strong);border-radius:8px;color:var(--text);padding:10px 12px;font-family:var(--mono);font-size:12.5px">
-      <button class="btn btn-gold btn-sm" onclick="confirmTopup('${r.intent_id}')">Confirm top-up</button>
+      <button class="btn btn-gold btn-sm" ${h('confirmTopup', r.intent_id)}>Confirm top-up</button>
     </div>`;
 };
 window.confirmTopup = async (iid) => {
@@ -1398,9 +1449,9 @@ window.setPlan = async (p) => {
       <h3>Pay for ${esc(r.plan_label)} — $${fmt(r.monthly_usd)}/mo</h3>
       <p style="font-size:13px;color:var(--dim)">Choose how to pay. Your plan activates once payment is confirmed.</p>
       <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:8px">
-        ${r.methods.map(mth => `<button class="btn ${mth.available ? 'btn-gold' : 'btn-ghost'}" ${mth.available ? '' : 'disabled'} onclick="subscribePlan('${p}','${mth.rail}')">
+        ${r.methods.map(mth => `<button class="btn ${mth.available ? 'btn-gold' : 'btn-ghost'}" ${mth.available ? '' : 'disabled'} ${h('subscribePlan', p, mth.rail)}>
           ${esc(mth.label)}${mth.quote ? ` — $${fmt(mth.quote.total_usd)}` : ''}${mth.available ? '' : ' (coming soon)'}</button>`).join('')}
-        <button class="btn btn-ghost" onclick="subscribePlan('${p}','distributor')">${svgi('team')}Pay a KODA agent (distributor)</button>
+        <button class="btn btn-ghost" ${h('subscribePlan', p, 'distributor')}>${svgi('team')}Pay a KODA agent (distributor)</button>
       </div>
       <p style="font-size:12px;color:var(--dim);margin:8px 0 0">Paying an agent? You hand them cash / mobile money and your plan activates the moment their KODA Sentinel confirms it — no card needed.</p>
       <div id="sub-out" style="margin-top:10px"></div></div>`;
@@ -1439,12 +1490,12 @@ VIEWS.team = async () => {
     <input id="temail" placeholder="${t('tm_email_ph')}" style="flex:1;min-width:180px;background:var(--ink);border:1px solid var(--line-strong);border-radius:8px;color:var(--text);padding:10px 12px;font-size:13px">
     <select id="trole" style="background:var(--ink);border:1px solid var(--line-strong);border-radius:8px;color:var(--text);padding:10px 12px">
       <option value="cashier">cashier</option><option value="manager">manager</option></select>
-    <button class="btn btn-gold btn-sm" onclick="inviteMember()">${t('invite')}</button>
+    <button class="btn btn-gold btn-sm" ${h('inviteMember')}>${t('invite')}</button>
   </div>
   <div class="card tbl-wrap" style="margin-top:14px"><table class="tbl">
     <tr><th>${t('th_name')}</th><th>${t('th_email')}</th><th>${t('th_role')}</th><th>${t('th_status')}</th></tr>
     ${d.members.map(u => `<tr><td>${esc(u.name)}</td><td class="mono" style="font-size:12px">${esc(u.email)}</td>
-      <td>${(ME.user.role === 'owner' || ME.user.is_admin) && u.id !== ME.user.id ? `<select onchange="setMemberRole('${u.id}',this.value)" style="background:var(--ink);border:1px solid var(--line-strong);border-radius:6px;color:var(--text);padding:5px">${['cashier', 'manager', 'owner'].map(r => `<option value="${r}" ${r === u.role ? 'selected' : ''}>${r}</option>`).join('')}</select>` : `<span class="badge b-info">${esc(u.role)}</span>`}</td>
+      <td>${(ME.user.role === 'owner' || ME.user.is_admin) && u.id !== ME.user.id ? `<select ${hOn('change', 'setMemberRole', u.id, '@value')} style="background:var(--ink);border:1px solid var(--line-strong);border-radius:6px;color:var(--text);padding:5px">${['cashier', 'manager', 'owner'].map(r => `<option value="${r}" ${r === u.role ? 'selected' : ''}>${r}</option>`).join('')}</select>` : `<span class="badge b-info">${esc(u.role)}</span>`}</td>
       <td><span class="badge ${u.status === 'active' ? 'b-ok' : 'b-bad'}">${esc(u.status)}</span></td></tr>`).join('')}
   </table></div>
   <div class="card" style="margin-top:14px"><h3>${t('tm_audit')}</h3>
@@ -1468,7 +1519,7 @@ VIEWS.developers = async () => {
     <div class="card"><h3>API keys</h3>
       <p style="font-size:12.5px;color:var(--dim);margin-bottom:8px">Tap a button below to create a key (shown once). For testing use <b>Create koda_test</b>.</p>
       <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px">
-        ${[['koda_test', 'Create koda_test (sandbox)'], ['koda_live', 'Create koda_live'], ['koda_pub_live', 'Create koda_pub_live'], ['koda_rk_live', 'Create koda_rk_live (read-only)']].map(([p, label]) => `<button class="btn ${p === 'koda_test' ? 'btn-gold' : 'btn-ghost'} btn-sm" onclick="createKey('${p}')">${esc(label)}</button>`).join('')}
+        ${[['koda_test', 'Create koda_test (sandbox)'], ['koda_live', 'Create koda_live'], ['koda_pub_live', 'Create koda_pub_live'], ['koda_rk_live', 'Create koda_rk_live (read-only)']].map(([p, label]) => `<button class="btn ${p === 'koda_test' ? 'btn-gold' : 'btn-ghost'} btn-sm" ${h('createKey', p)}>${esc(label)}</button>`).join('')}
       </div>
       <table class="tbl">${keys.map(k => `<tr>
         <td class="mono" style="font-size:12px">${esc(k.prefix)}_···${esc(k.last4)}</td>
@@ -1476,9 +1527,9 @@ VIEWS.developers = async () => {
         <td>${k.revoked ? '<span class="badge b-bad">revoked</span>' : '<span class="badge b-ok">live</span>'}</td>
         <td>${k.revoked
           ? (activeKeys >= 1
-            ? `<button class="btn btn-ghost btn-sm" style="color:#e5484d;border-color:rgba(229,72,77,.4)" title="Delete this revoked key" onclick="deleteKey('${k.id}')">${svgi('trash')}delete</button>`
+            ? `<button class="btn btn-ghost btn-sm" style="color:#e5484d;border-color:rgba(229,72,77,.4)" title="Delete this revoked key" ${h('deleteKey', k.id)}>${svgi('trash')}delete</button>`
             : `<span style="font-size:11px;color:var(--dim)">create a live key first</span>`)
-          : `<button class="btn btn-danger btn-sm" onclick="revokeKey('${k.id}')">revoke</button>`}</td></tr>`).join('')}
+          : `<button class="btn btn-danger btn-sm" ${h('revokeKey', k.id)}>revoke</button>`}</td></tr>`).join('')}
       </table>
       <div id="key-out" style="margin-top:10px"></div>
     </div>
@@ -1487,7 +1538,7 @@ VIEWS.developers = async () => {
       <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:14px">
         <input id="whname" placeholder="Name (e.g. WooCommerce production)" style="min-width:170px;background:var(--ink);border:1px solid var(--line-strong);border-radius:8px;color:var(--text);padding:9px 12px;font-size:12.5px">
         <input id="whurl" placeholder="https://yourapp.com/webhooks/koda" style="flex:1;min-width:200px;background:var(--ink);border:1px solid var(--line-strong);border-radius:8px;color:var(--text);padding:9px 12px;font-family:var(--mono);font-size:12px">
-        <button class="btn btn-gold btn-sm" onclick="addWebhook()">${t('add_webhook')}</button>
+        <button class="btn btn-gold btn-sm" ${h('addWebhook')}>${t('add_webhook')}</button>
       </div>
       ${wh.endpoints.length ? `<div style="overflow-x:auto"><table class="wh-tbl">
         <thead><tr>
@@ -1500,9 +1551,9 @@ VIEWS.developers = async () => {
           const errColor = e.error_rate >= 50 ? '#e5484d' : e.error_rate > 0 ? 'var(--gold)' : 'var(--dim)';
           const sparkColor = e.error_rate >= 50 ? '#e5484d' : 'var(--gold)';
           return `<tr>
-            <td style="min-width:190px"><div class="t" style="font-weight:700;font-size:13px;cursor:pointer;color:var(--gold)" onclick="location.hash='#webhook?id=${e.id}'" title="Open delivery log">${esc(e.name || e.url.replace(/^https?:\/\//, '').split('/')[0])} →</div>
+            <td style="min-width:190px"><div class="t" style="font-weight:700;font-size:13px;cursor:pointer;color:var(--gold)" ${h('nav', `#webhook?id=${e.id}`)} title="Open delivery log">${esc(e.name || e.url.replace(/^https?:\/\//, '').split('/')[0])} →</div>
               <div class="mono" style="font-size:11.5px;color:var(--dim);word-break:break-all">${esc(e.url)}</div>
-              <div class="mono" style="font-size:11px;color:var(--dim);margin-top:2px;cursor:pointer" title="Copy signing secret" onclick="navigator.clipboard&&navigator.clipboard.writeText('${esc(e.secret)}');toast('✓ Signing secret copied')">whsec_···${esc(e.secret_last4)} <span style="opacity:.6">⧉</span></div></td>
+              <div class="mono" style="font-size:11px;color:var(--dim);margin-top:2px;cursor:pointer" title="Copy signing secret" ${h('copy', e.secret, '✓ Signing secret copied')}>whsec_···${esc(e.secret_last4)} <span style="opacity:.6">⧉</span></div></td>
             <td><span class="badge ${e.active ? 'b-ok' : 'b-warn'}">${e.active ? 'Active' : 'Disabled'}</span></td>
             <td style="font-size:12.5px">${esc(listen)}<div style="font-size:11px;color:var(--dim)">${e.total_events} delivered</div></td>
             <td style="font-size:12.5px">Your account</td>
@@ -1511,11 +1562,11 @@ VIEWS.developers = async () => {
             <td style="text-align:right;font-variant-numeric:tabular-nums;font-size:12.5px">${e.response_ms != null ? e.response_ms + ' ms' : '—'}</td>
             <td style="text-align:right;font-variant-numeric:tabular-nums;font-size:12.5px;color:${errColor};font-weight:600">${e.error_rate}%</td>
             <td style="text-align:right;white-space:nowrap">
-              <button class="btn btn-ghost btn-sm" onclick="location.hash='#webhook?id=${e.id}'" title="Delivery log">Logs</button>
-              <button class="btn btn-ghost btn-sm" onclick="location.hash='#webhook?id=${e.id}&edit=1'" title="Edit url, name & events">Edit</button>
-              <button class="btn btn-ghost btn-sm" onclick="testWebhook('${e.id}')" title="Send a test event">${t('test')}</button>
-              <button class="btn btn-ghost btn-sm" onclick="toggleWebhook('${e.id}')">${e.active ? 'Disable' : 'Enable'}</button>
-              <button class="btn btn-danger btn-sm" onclick="deleteWebhook('${e.id}')">✕</button>
+              <button class="btn btn-ghost btn-sm" ${h('nav', `#webhook?id=${e.id}`)} title="Delivery log">Logs</button>
+              <button class="btn btn-ghost btn-sm" ${h('nav', `#webhook?id=${e.id}&edit=1`)} title="Edit url, name & events">Edit</button>
+              <button class="btn btn-ghost btn-sm" ${h('testWebhook', e.id)} title="Send a test event">${t('test')}</button>
+              <button class="btn btn-ghost btn-sm" ${h('toggleWebhook', e.id)}>${e.active ? 'Disable' : 'Enable'}</button>
+              <button class="btn btn-danger btn-sm" ${h('deleteWebhook', e.id)}>✕</button>
             </td></tr>`;
         }).join('')}
         </tbody></table></div>` : '<div class="empty">No endpoints yet — add your first destination above.</div>'}
@@ -1527,13 +1578,13 @@ VIEWS.developers = async () => {
         return `<div class="feed-row"><div class="feed-ic ${d.status === 'sent' ? 'f-ok' : d.status === 'pending' ? 'f-dim' : 'f-bad'}">${d.status === 'sent' ? '✓' : failed ? '✗' : '·'}</div>
         <div style="min-width:0"><div class="t mono" style="font-size:12px">${esc(d.event)} <span style="color:var(--dim)">→ ${urlTail}</span></div>
         <div class="m">${esc(d.status)}${d.response_status ? ' · HTTP ' + d.response_status : ''}${d.duration_ms != null ? ' · ' + d.duration_ms + ' ms' : ''} · ${d.attempts} attempt${d.attempts === 1 ? '' : 's'} · ${when(d.created_at)}${d.last_error ? ' · <span style="color:var(--danger)">' + esc(String(d.last_error).slice(0, 40)) + '</span>' : ''}</div></div>
-        ${failed ? `<button class="btn btn-ghost btn-sm" style="margin-left:auto" onclick="retryDelivery('${d.id}')">Retry</button>` : ''}</div>`;
+        ${failed ? `<button class="btn btn-ghost btn-sm" style="margin-left:auto" ${h('retryDelivery', d.id)}>Retry</button>` : ''}</div>`;
       }).join('') || '<div class="empty">None yet.</div>'}
     </div>
   </div>
   <div class="card" style="margin-top:14px"><h3>Sandbox test tools</h3>
     <p style="font-size:12.5px;color:var(--dim);margin-bottom:8px">Turn on developer test helpers — magic references (<span class="mono">TEST-OK-…</span>) on the Verify console and inject-an-SMS on the Live Feed — to try KODA before going live. Off by default; these never affect real payments.</p>
-    <button class="btn ${isSandbox() ? 'btn-gold' : 'btn-ghost'} btn-sm" onclick="toggleSandbox()">${isSandbox() ? '✓ Sandbox test tools ON — click to turn off' : 'Enable sandbox test tools'}</button>
+    <button class="btn ${isSandbox() ? 'btn-gold' : 'btn-ghost'} btn-sm" ${h('toggleSandbox')}>${isSandbox() ? '✓ Sandbox test tools ON — click to turn off' : 'Enable sandbox test tools'}</button>
   </div>
   <div class="card" style="margin-top:14px"><h3>Quickstart</h3>
     <div class="codebox"># 1 · verify your key
@@ -1625,7 +1676,7 @@ VIEWS.webhook = async (params) => {
   const e = d.endpoint, c = d.counts || {};
   const listen = e.listening_to.all ? 'All events' : `${e.listening_to.count} event${e.listening_to.count === 1 ? '' : 's'}`;
   const errColor = e.error_rate >= 50 ? '#e5484d' : e.error_rate > 0 ? 'var(--gold)' : 'var(--dim)';
-  const tab = (key, label, n) => `<button class="btn ${status === key ? 'btn-gold' : 'btn-ghost'} btn-sm" onclick="location.hash='#webhook?id=${e.id}&status=${key}'">${label}${n != null ? ` <span style="opacity:.7">${n}</span>` : ''}</button>`;
+  const tab = (key, label, n) => `<button class="btn ${status === key ? 'btn-gold' : 'btn-ghost'} btn-sm" ${h('nav', `#webhook?id=${e.id}&status=${key}`)}>${label}${n != null ? ` <span style="opacity:.7">${n}</span>` : ''}</button>`;
   const dot = (s) => s === 'sent' ? '<span class="feed-ic f-ok" style="width:22px;height:22px;font-size:12px">✓</span>'
     : (s === 'failed' || s === 'dead') ? '<span class="feed-ic f-bad" style="width:22px;height:22px;font-size:12px">✗</span>'
     : '<span class="feed-ic f-dim" style="width:22px;height:22px;font-size:12px">·</span>';
@@ -1639,7 +1690,7 @@ VIEWS.webhook = async (params) => {
           <div class="mono" style="font-size:12.5px;font-weight:600">${esc(x.event)}</div>
           <div class="m" style="font-size:11.5px;color:var(--dim)">${esc(x.status)}${x.response_status ? ' · HTTP ' + x.response_status : ''}${x.duration_ms != null ? ' · ' + x.duration_ms + ' ms' : ''} · ${x.attempts} attempt${x.attempts === 1 ? '' : 's'} · ${when(x.created_at)}${x.last_error ? ' · <span style="color:var(--danger)">' + esc(String(x.last_error).slice(0, 60)) + '</span>' : ''}</div>
         </div>
-        ${failed ? `<button class="btn btn-ghost btn-sm" onclick="retryDelivery('${x.id}')">Retry</button>` : ''}
+        ${failed ? `<button class="btn btn-ghost btn-sm" ${h('retryDelivery', x.id)}>Retry</button>` : ''}
       </div>
       <details style="margin:6px 0 0 32px"><summary style="cursor:pointer;font-size:11.5px;color:var(--gold)">View payload</summary>
         <pre class="mono" style="white-space:pre-wrap;word-break:break-word;background:var(--ink);border:1px solid var(--line);border-radius:8px;padding:10px;font-size:11px;margin:6px 0 0;max-height:300px;overflow:auto">${esc(pretty)}</pre></details>
@@ -1647,7 +1698,7 @@ VIEWS.webhook = async (params) => {
   }).join('') || '<div class="empty">No deliveries in this filter yet.</div>';
 
   shell('developers', e.name || 'Webhook endpoint', 'Event destination · delivery log', `
-  <div style="margin-bottom:12px"><a onclick="location.hash='#developers'" style="color:var(--gold);cursor:pointer;font-size:13px">← Back to Developers</a></div>
+  <div style="margin-bottom:12px"><a ${h('nav', `#developers`)} style="color:var(--gold);cursor:pointer;font-size:13px">← Back to Developers</a></div>
   <div class="card">
     <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:12px;flex-wrap:wrap">
       <div style="min-width:0">
@@ -1655,11 +1706,11 @@ VIEWS.webhook = async (params) => {
         <div class="mono" style="font-size:12px;color:var(--dim);word-break:break-all;margin-top:4px">${esc(e.url)}</div>
       </div>
       <div style="display:flex;gap:6px;flex-wrap:wrap">
-        <button class="btn btn-ghost btn-sm" onclick="toggleWhEdit()">Edit</button>
-        <button class="btn btn-ghost btn-sm" onclick="testWebhook('${e.id}')">${t('test')}</button>
-        <button class="btn btn-ghost btn-sm" onclick="rotateWebhook('${e.id}')">Rotate secret</button>
-        <button class="btn btn-ghost btn-sm" onclick="toggleWebhook('${e.id}')">${e.active ? 'Disable' : 'Enable'}</button>
-        <button class="btn btn-ghost btn-sm" style="color:var(--danger)" onclick="deleteWebhook('${e.id}')">Delete</button>
+        <button class="btn btn-ghost btn-sm" ${h('toggleWhEdit')}>Edit</button>
+        <button class="btn btn-ghost btn-sm" ${h('testWebhook', e.id)}>${t('test')}</button>
+        <button class="btn btn-ghost btn-sm" ${h('rotateWebhook', e.id)}>Rotate secret</button>
+        <button class="btn btn-ghost btn-sm" ${h('toggleWebhook', e.id)}>${e.active ? 'Disable' : 'Enable'}</button>
+        <button class="btn btn-ghost btn-sm" style="color:var(--danger)" ${h('deleteWebhook', e.id)}>Delete</button>
       </div>
     </div>
     <div id="whedit" style="display:${openEdit ? 'block' : 'none'};margin-top:14px;padding:14px;background:var(--surface-2,rgba(255,255,255,.03));border:1px solid var(--line);border-radius:10px">
@@ -1669,14 +1720,14 @@ VIEWS.webhook = async (params) => {
       <label style="display:block;font-size:11.5px;color:var(--dim);margin-bottom:3px">Endpoint URL</label>
       <input id="whe_url" value="${esc(e.url)}" placeholder="https://yourapp.com/webhooks/koda" style="width:100%;box-sizing:border-box;background:var(--ink);border:1px solid var(--line-strong);border-radius:8px;color:var(--text);padding:9px 12px;font-family:var(--mono);font-size:12px;margin-bottom:10px">
       <label style="display:block;font-size:11.5px;color:var(--dim);margin-bottom:5px">Events to listen to</label>
-      <div style="margin-bottom:6px"><label style="font-size:12.5px;cursor:pointer"><input type="radio" name="whevmode" value="all" ${e.listening_to.all ? 'checked' : ''} onchange="document.getElementById('whevlist').style.display=this.checked?'none':'block'"> All events</label>
-      <label style="font-size:12.5px;cursor:pointer;margin-left:14px"><input type="radio" name="whevmode" value="pick" ${e.listening_to.all ? '' : 'checked'} onchange="document.getElementById('whevlist').style.display='block'"> Specific events</label></div>
+      <div style="margin-bottom:6px"><label style="font-size:12.5px;cursor:pointer"><input type="radio" name="whevmode" value="all" ${e.listening_to.all ? 'checked' : ''} ${hOn('change', 'whEvToggle')}> All events</label>
+      <label style="font-size:12.5px;cursor:pointer;margin-left:14px"><input type="radio" name="whevmode" value="pick" ${e.listening_to.all ? '' : 'checked'} ${hOn('change', 'setDisplay', 'whevlist', 'block')}> Specific events</label></div>
       <div id="whevlist" style="display:${e.listening_to.all ? 'none' : 'block'};margin:0 0 10px;padding-left:4px">
         ${WH_EVENTS.map(ev => `<label style="display:block;font-size:12px;padding:2px 0;cursor:pointer"><input type="checkbox" class="whev" value="${ev}" ${(e.events || []).includes(ev) ? 'checked' : ''}> <span class="mono">${ev}</span></label>`).join('')}
       </div>
       <div style="display:flex;gap:8px">
-        <button class="btn btn-gold btn-sm" onclick="saveWebhook('${e.id}')">Save changes</button>
-        <button class="btn btn-ghost btn-sm" onclick="toggleWhEdit()">Cancel</button>
+        <button class="btn btn-gold btn-sm" ${h('saveWebhook', e.id)}>Save changes</button>
+        <button class="btn btn-ghost btn-sm" ${h('toggleWhEdit')}>Cancel</button>
       </div>
     </div>
     <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:10px;margin-top:14px">
@@ -1690,8 +1741,8 @@ VIEWS.webhook = async (params) => {
       <div style="font-size:12px;color:var(--dim);margin-bottom:6px">Signing secret — verify every payload's <span class="mono">Koda-Signature</span> header with this key.</div>
       <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
         <code id="whsecret" class="mono" style="font-size:12.5px;background:var(--ink);border:1px solid var(--line-strong);border-radius:7px;padding:8px 10px;user-select:all;flex:1;min-width:200px;word-break:break-all">whsec_···${esc(e.secret_last4)}</code>
-        <button class="btn btn-ghost btn-sm" onclick="document.getElementById('whsecret').textContent='${esc(e.secret)}'">Reveal</button>
-        <button class="btn btn-gold btn-sm" onclick="navigator.clipboard&&navigator.clipboard.writeText('${esc(e.secret)}');toast('✓ Signing secret copied')">Copy key</button>
+        <button class="btn btn-ghost btn-sm" ${h('setText', 'whsecret', e.secret)}>Reveal</button>
+        <button class="btn btn-gold btn-sm" ${h('copy', e.secret, '✓ Signing secret copied')}>Copy key</button>
       </div>
     </div>
   </div>
@@ -1710,8 +1761,8 @@ VIEWS.comms = async () => {
   const notifs = await api('/app/notifications');
   const prefs = await api('/app/comms/prefs');
   shell('comms', t('comms'), 'Your messages and how you receive them', `
-  <div class="card"><h3>Inbox <button class="btn btn-ghost btn-sm" style="float:right" onclick="markRead()">${t('mark_read')}</button></h3>
-    ${notifs.slice(0, 30).map(n => `<div class="feed-row" id="nf-${n.id}" style="cursor:pointer" onclick="openNotif('${n.id}','${esc(n.event_key)}')" title="Open">
+  <div class="card"><h3>Inbox <button class="btn btn-ghost btn-sm" style="float:right" ${h('markRead')}>${t('mark_read')}</button></h3>
+    ${notifs.slice(0, 30).map(n => `<div class="feed-row" id="nf-${n.id}" style="cursor:pointer" ${h('openNotif', n.id, n.event_key)} title="Open">
       <div class="feed-ic ${n.severity === 'success' ? 'f-ok' : n.severity === 'critical' ? 'f-bad' : 'f-dim'}" id="nfdot-${n.id}">${n.read ? '·' : '●'}</div>
       <div style="min-width:0;flex:1"><div class="t">${esc(n.title)}</div><div class="m">${esc(n.event_key)} · ${when(n.created_at)}</div>
         ${n.body ? `<div class="nf-body" id="nfbody-${n.id}" style="display:none;font-size:12.5px;color:var(--dim);margin-top:6px;white-space:pre-wrap">${esc(n.body)}</div>` : ''}</div>
@@ -1720,7 +1771,7 @@ VIEWS.comms = async () => {
   <div class="card" style="margin-top:14px"><h3>How KODA reaches you</h3>
     <p style="font-size:13px;color:var(--dim);margin-bottom:10px">Choose the extra channels for your alerts. In-app is always on, and <b>mandatory notices</b> (security, fraud, legal) always deliver on every channel regardless of these toggles.</p>
     <div class="pill-row">${['email', 'whatsapp', 'push', 'sms'].map(ch =>
-      `<button class="pill ${prefs[ch] ? 'on' : ''}" onclick="togglePref('${ch}',${prefs[ch] ? 0 : 1})">${ch} ${prefs[ch] ? '✓' : '✗'}</button>`).join('')}</div>
+      `<button class="pill ${prefs[ch] ? 'on' : ''}" ${h('togglePref', ch, prefs[ch] ? 0 : 1)}>${ch} ${prefs[ch] ? '✓' : '✗'}</button>`).join('')}</div>
   </div>`);
 };
 // ADMIN-only: the whole event engine — catalogue, channel coverage, template QA,
@@ -1748,8 +1799,8 @@ async function adminComms() {
         ${cat.categories.map(c => `<optgroup label="${esc(c.label)}">${c.events.map(e =>
           `<option value="${e.key}">${esc(e.label)} — ${e.key}</option>`).join('')}</optgroup>`).join('')}
       </select>
-      <button class="btn btn-gold btn-sm" onclick="previewMail()">${t('preview')}</button>
-      <button class="btn btn-ghost btn-sm" onclick="sendTest()">${t('send_test')}</button>
+      <button class="btn btn-gold btn-sm" ${h('previewMail')}>${t('preview')}</button>
+      <button class="btn btn-ghost btn-sm" ${h('sendTest')}>${t('send_test')}</button>
     </div>
     <div id="mailprev"></div>
     <div class="mono" style="font-size:11px;color:var(--dim);margin-top:8px">Preview renders exactly what a recipient receives — logo, brand colour and details on every outbound email. Send test fires it live when a provider key is set; otherwise it's recorded in sandbox so the flow is always testable.</div>
@@ -1815,7 +1866,7 @@ VIEWS.submerchants = async () => {
   <div class="card" style="display:flex;gap:10px;flex-wrap:wrap">
     <input id="sname" placeholder="Sub-merchant name" style="flex:1;min-width:180px;background:var(--ink);border:1px solid var(--line-strong);border-radius:8px;color:var(--text);padding:10px 12px;font-size:13px">
     <input id="smsisdn" placeholder="+243 ..." style="min-width:150px;background:var(--ink);border:1px solid var(--line-strong);border-radius:8px;color:var(--text);padding:10px 12px;font-family:var(--mono);font-size:12.5px">
-    <button class="btn btn-gold btn-sm" onclick="addSub()">Onboard (5 ACU)</button>
+    <button class="btn btn-gold btn-sm" ${h('addSub')}>Onboard (5 ACU)</button>
   </div>
   <div id="sub-out" style="margin-top:10px"></div>
   <div class="card tbl-wrap" style="margin-top:14px"><table class="tbl">
@@ -1823,7 +1874,7 @@ VIEWS.submerchants = async () => {
     ${rows.map(s => `<tr><td>${esc(s.name)}</td><td class="mono" style="font-size:12px">${esc(s.msisdn || '—')}</td>
       <td class="num">${fmt(s.verifs)}</td>
       <td><span class="badge ${s.status === 'active' ? 'b-ok' : 'b-bad'}">${s.status}</span></td>
-      <td><button class="btn btn-danger btn-sm" onclick="suspendSub('${s.id}')">${s.status === 'active' ? 'suspend' : 'restore'}</button></td></tr>`).join('')}
+      <td><button class="btn btn-danger btn-sm" ${h('suspendSub', s.id)}>${s.status === 'active' ? 'suspend' : 'restore'}</button></td></tr>`).join('')}
   </table>${rows.length ? '' : '<div class="empty">No sub-merchants yet — one platform deal onboards thousands.</div>'}</div>`);
 };
 window.addSub = async () => {
@@ -1846,8 +1897,8 @@ VIEWS.growth = async () => {
       <span class="mono" style="font-size:12px;color:var(--dim)">${fmt(ref.qualified)} joined · ${fmt(ref.acu_earned)} ACU earned</span></div>
     <p style="font-size:13px;color:var(--dim);margin:8px 0">Share your link. When a merchant you invite verifies their <b>first payment</b>, <b>you both get ${fmt(ref.reward_per)} ACU</b>. No limit.</p>
     <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">
-      <input id="reflink" readonly value="${esc(ref.link)}" onclick="this.select()" style="flex:1;min-width:240px;background:var(--ink);border:1px solid var(--line-strong);border-radius:8px;color:var(--text);padding:10px;font-family:var(--mono);font-size:12px">
-      <button class="btn btn-gold btn-sm" onclick="navigator.clipboard&&navigator.clipboard.writeText('${esc(ref.link)}');toast('✓ link copied')">Copy link</button>
+      <input id="reflink" readonly value="${esc(ref.link)}" ${h('selfSelect')} style="flex:1;min-width:240px;background:var(--ink);border:1px solid var(--line-strong);border-radius:8px;color:var(--text);padding:10px;font-family:var(--mono);font-size:12px">
+      <button class="btn btn-gold btn-sm" ${h('copy', ref.link, '✓ link copied')}>Copy link</button>
       <a class="btn btn-ghost btn-sm" href="https://wa.me/?text=${shareMsg}${encodeURIComponent(ref.link)}" target="_blank" rel="noopener">Share on WhatsApp</a>
     </div>
     ${ref.list && ref.list.length ? `<div class="mono" style="font-size:11px;color:var(--dim);margin-top:10px">Recent: ${ref.list.slice(0, 5).map(x => `${esc(x.name)} <span class="badge ${x.status === 'qualified' ? 'b-ok' : 'b-info'}">${x.status === 'qualified' ? 'earned' : 'joined'}</span>`).join(' · ')}</div>` : ''}
@@ -1862,7 +1913,7 @@ VIEWS.growth = async () => {
     <input id="biz-promo" value="${esc(_ctx.promo || '')}" placeholder="e.g. Weekend combo — fish + drink 15,000 CDF"
       style="width:100%;background:var(--ink);border:1px solid var(--line-strong);border-radius:8px;color:var(--text);padding:10px;font-size:14px;box-sizing:border-box">
     <div style="margin-top:10px;display:flex;gap:8px;align-items:center;flex-wrap:wrap">
-      <button class="btn btn-gold btn-sm" onclick="saveGrowthCtx()">Save</button>
+      <button class="btn btn-gold btn-sm" ${h('saveGrowthCtx')}>Save</button>
       <span style="font-size:12px;color:var(--dim)">Saved on this device — reused for every tool.</span>
     </div>
   </div>
@@ -1872,7 +1923,7 @@ VIEWS.growth = async () => {
     <a class="btn btn-ghost btn-sm" href="#billing">${t('topup')}</a>
   </div>
   <div class="grid g3" style="margin-top:14px">
-    ${GROWTH_TOOLS.map(([id, ic, label]) => `<button class="card" style="text-align:left;border:1px solid var(--line);cursor:pointer" onclick="runGrowth('${id}')">
+    ${GROWTH_TOOLS.map(([id, ic, label]) => `<button class="card" style="text-align:left;border:1px solid var(--line);cursor:pointer" ${h('runGrowth', id)}>
       <div style="font-size:22px;margin-bottom:8px">${ic}</div>
       <div style="font-weight:800;font-size:14.5px">${label}</div>
       <div class="mono" style="font-size:11px;color:var(--dim);margin-top:4px">${acuBy[id] === 0 ? 'free' : acuBy[id] + ' ACU'}</div>
@@ -1892,8 +1943,8 @@ window.runGrowth = async (tool) => {
         <span class="badge b-info mono">${r.acu_consumed === 0 ? 'free' : r.acu_consumed + ' ACU'}</span></div>
       ${renderGrowth(tool, r.result)}
       <div style="margin-top:12px;display:flex;gap:8px">
-        <button class="btn btn-ghost btn-sm" onclick="copyGrowth(this)" data-t="${esc(JSON.stringify(r.result))}">Copy output</button>
-        <button class="btn btn-gold btn-sm" onclick="runGrowth('${tool}')">Regenerate</button>
+        <button class="btn btn-ghost btn-sm" ${h('copyGrowth', '@el')} data-t="${esc(JSON.stringify(r.result))}">Copy output</button>
+        <button class="btn btn-gold btn-sm" ${h('runGrowth', tool)}>Regenerate</button>
       </div></div>`;
   } catch (e) {
     out.innerHTML = `<div class="card" style="border-color:var(--danger)"><div class="mono" style="color:var(--danger)">✗ ${esc(e.message)}${e.status === 402 ? ' — top up ACU to use this tool' : ''}</div></div>`;
@@ -1988,32 +2039,32 @@ VIEWS.settings = async () => {
     <div class="field"><label>Brand colour (receipts &amp; emails)</label>
       <input id="pf-brand" type="color" value="${esc(m.brand_color || '#E8A11F')}" style="width:60px;height:38px;padding:2px;background:var(--ink);border:1px solid var(--line-strong);border-radius:8px;vertical-align:middle"></div>
     <div style="font-size:12.5px;color:var(--dim);margin:6px 0 12px">country ${esc(m.country)} · currency ${esc(m.currency)} · plan ${esc(m.plan)}</div>
-    <button class="btn btn-gold" style="width:auto;padding:10px 18px" onclick="saveProfile()">Save profile</button>
+    <button class="btn btn-gold" style="width:auto;padding:10px 18px" ${h('saveProfile')}>Save profile</button>
   </div>
   <div class="card" style="margin-top:14px"><h3>Change password</h3>
     <p style="font-size:13px;color:var(--dim);margin-bottom:10px">If you signed in with a temporary password, set your own here.</p>
     <div class="field"><label>Current password</label><input id="cur_pw" type="password" autocomplete="current-password"></div>
     <div class="field"><label>New password (min 8 characters)</label><input id="new_pw" type="password" autocomplete="new-password"></div>
-    <button class="btn btn-gold" style="width:auto;padding:10px 18px" onclick="changePassword()">Update password</button>
+    <button class="btn btn-gold" style="width:auto;padding:10px 18px" ${h('changePassword')}>Update password</button>
   </div>
   <div class="card" style="margin-top:14px"><h3>${t('language')}</h3>
     <p style="font-size:13px;color:var(--dim);margin-bottom:10px">${t('st_lang_note')}</p>
     <div class="pill-row">
-      <button class="pill ${!LANG ? 'on' : ''}" onclick="setLang('')">${t('auto')} — ${(navigator.language || 'fr')}</button>
-      ${LANG_OPTIONS.map(([v, n]) => `<button class="pill ${LANG === v ? 'on' : ''}" onclick="setLang('${v}')">${n}</button>`).join('')}
+      <button class="pill ${!LANG ? 'on' : ''}" ${h('setLang', '')}>${t('auto')} — ${(navigator.language || 'fr')}</button>
+      ${LANG_OPTIONS.map(([v, n]) => `<button class="pill ${LANG === v ? 'on' : ''}" ${h('setLang', v)}>${n}</button>`).join('')}
     </div></div>
   <div class="card" style="margin-top:14px"><h3>PWA</h3>
     ${window.matchMedia && window.matchMedia('(display-mode: standalone)').matches
       ? '<p style="font-size:13px;color:var(--verify)">✓ Installed — you\'re running KODA as an app.</p>'
       : (window.kodaCanInstall && window.kodaCanInstall()
         ? `<p style="font-size:13px;color:var(--dim);margin-bottom:10px">Install KODA as an app — works offline for the console shell; verifications sync when back online.</p>
-           <button class="btn btn-gold" style="width:auto;padding:10px 18px" onclick="window.kodaInstall()">Install KODA app</button>`
+           <button class="btn btn-gold" style="width:auto;padding:10px 18px" ${h('pwaInstall')}>Install KODA app</button>`
         : '<p style="font-size:13px;color:var(--dim)">Install KODA on your phone: if no install button appears, use the browser menu → "Add to Home screen" / "Install app". Works offline for the console shell; verifications sync when back online.</p>')}</div>
   <div class="card" style="margin-top:14px"><h3>${t('st_data')}</h3>
     <p style="font-size:13px;color:var(--dim)">${t('st_data_p')} ${ME.user.role === 'owner' || ME.user.is_admin ? '' : t('st_deletion_owner')}</p>
     <div style="display:flex;gap:8px;flex-wrap:wrap">
-      <button class="btn btn-ghost" onclick="exportMyData()">${t('st_download')}</button>
-      ${ME.user.role === 'owner' || ME.user.is_admin ? `<button class="btn btn-danger" onclick="deleteMyAccount()">${t('st_delete')}</button>` : ''}
+      <button class="btn btn-ghost" ${h('exportMyData')}>${t('st_download')}</button>
+      ${ME.user.role === 'owner' || ME.user.is_admin ? `<button class="btn btn-danger" ${h('deleteMyAccount')}>${t('st_delete')}</button>` : ''}
     </div></div>`);
 };
 window.saveProfile = async () => {
@@ -2117,7 +2168,7 @@ VIEWS.admin = async (params) => {
       <select id="cm-plan" style="background:var(--ink);border:1px solid var(--line-strong);border-radius:8px;color:var(--text);padding:10px">
         ${PLAN_KEYS.map(p => `<option value="${p}">${p}</option>`).join('')}</select>
       <input id="cm-currency" placeholder="CDF" value="CDF" style="background:var(--ink);border:1px solid var(--line-strong);border-radius:8px;color:var(--text);padding:10px">
-      <button class="btn btn-gold" onclick="adminCreateMerchant()">Create account</button>
+      <button class="btn btn-gold" ${h('adminCreateMerchant')}>Create account</button>
     </div>
     <div id="cm-out" style="margin-top:10px"></div>
   </details>
@@ -2125,8 +2176,8 @@ VIEWS.admin = async (params) => {
     <p style="font-size:13px;color:var(--dim);margin:2px 0 8px">Auto-sent every week to <b>${fmt(nl.recipients)}</b> registered user${nl.recipients === 1 ? '' : 's'}, selling KODA's features with deep links into the site &amp; blog. ${nl.last_sent && nl.last_sent.at ? `Last sent ${new Date(nl.last_sent.at).toISOString().slice(0, 10)} to ${fmt(nl.last_sent.count || 0)}. ` : 'Baseline set — first automatic send goes out within a week. '}${nl.next_due_at ? `Next auto-send on/after ${nl.next_due_at.slice(0, 10)}.` : ''}</p>
     <div style="font-size:13px;margin-bottom:8px"><b>This week's subject:</b> ${esc(nl.subject)}</div>
     <div style="display:flex;gap:8px;flex-wrap:wrap">
-      <button class="btn btn-gold btn-sm" onclick="newsletterSend(false)">Send now to all (${fmt(nl.recipients)})</button>
-      <button class="btn btn-ghost btn-sm" onclick="newsletterSend(true)">Send a test to me</button>
+      <button class="btn btn-gold btn-sm" ${h('newsletterSend', false)}>Send now to all (${fmt(nl.recipients)})</button>
+      <button class="btn btn-ghost btn-sm" ${h('newsletterSend', true)}>Send a test to me</button>
     </div>
     <details style="margin-top:10px"><summary style="cursor:pointer;font-size:13px;color:var(--gold)">Preview this week's email</summary>
       <iframe title="Newsletter preview" style="width:100%;height:540px;border:1px solid var(--line-strong);border-radius:8px;margin-top:8px;background:#fff" srcdoc="${esc(nl.preview_html)}"></iframe>
@@ -2137,9 +2188,9 @@ VIEWS.admin = async (params) => {
     ${merchants.map(m => `<tr><td>${esc(m.name)}</td><td><span class="badge b-info">${m.plan}</span></td>
       <td class="num">${fmt(m.verifs)}</td><td class="num">${fmt(m.acu_balance)}</td><td class="num">${m.seats}</td>
       <td><span class="badge ${m.status === 'active' ? 'b-ok' : 'b-bad'}">${m.status}</span></td>
-      <td style="white-space:nowrap"><button class="btn btn-gold btn-sm" onclick="location.hash='#admin?m=${m.id}'">Manage</button>
-        <button class="btn btn-danger btn-sm" onclick="adminToggle('${m.id}')">${m.status === 'active' ? 'suspend' : 'restore'}</button>
-        ${m.status === 'suspended' ? `<button class="btn btn-ghost btn-sm" style="color:#e5484d;border-color:rgba(229,72,77,.4)" data-name="${esc(m.name)}" onclick="adminDeleteMerchant('${m.id}', this)">${svgi('trash')}delete</button>` : ''}</td></tr>`).join('')}
+      <td style="white-space:nowrap"><button class="btn btn-gold btn-sm" ${h('nav', `#admin?m=${m.id}`)}>Manage</button>
+        <button class="btn btn-danger btn-sm" ${h('adminToggle', m.id)}>${m.status === 'active' ? 'suspend' : 'restore'}</button>
+        ${m.status === 'suspended' ? `<button class="btn btn-ghost btn-sm" style="color:#e5484d;border-color:rgba(229,72,77,.4)" data-name="${esc(m.name)}" ${h('adminDeleteMerchant', m.id, '@el')}>${svgi('trash')}delete</button>` : ''}</td></tr>`).join('')}
   </table>` : '<p style="color:var(--dim);font-size:13px">No merchants yet. They appear here as businesses sign up at /app.</p>'}</div>
   <div class="card" style="margin-top:14px"><h3>Latest verifications (all merchants)</h3>
     ${o.latest.length ? o.latest.map(r => `<div class="feed-row"><div class="feed-ic f-ok">✓</div>
@@ -2154,7 +2205,7 @@ async function adminMerchantDetail(mid) {
   const m = d.merchant;
   shell('admin', esc(m.name), 'Admin — manage this merchant', `
   <a class="btn btn-ghost btn-sm" href="#admin">← All merchants</a>
-  <button class="btn btn-gold btn-sm" style="margin-left:8px" onclick="adminResendWelcome('${m.id}')">${svgi('mail')}Email login to owner</button>
+  <button class="btn btn-gold btn-sm" style="margin-left:8px" ${h('adminResendWelcome', m.id)}>${svgi('mail')}Email login to owner</button>
   <div class="grid g4" style="margin-top:12px">
     <div class="card stat"><b>${acuFmt(m.acu_balance)}</b><span>ACU balance</span></div>
     <div class="card stat"><b>${esc(m.plan)}</b><span>plan · ${esc(m.country)}/${esc(m.currency)}</span></div>
@@ -2167,12 +2218,12 @@ async function adminMerchantDetail(mid) {
         <select id="adm-plan" style="flex:1;background:var(--ink);border:1px solid var(--line-strong);border-radius:8px;color:var(--text);padding:10px">
           ${PLAN_KEYS.map(p => `<option value="${p}" ${p === m.plan ? 'selected' : ''}>${p}</option>`).join('')}
         </select>
-        <button class="btn btn-gold" onclick="adminSetPlan('${m.id}')">Apply</button>
+        <button class="btn btn-gold" ${h('adminSetPlan', m.id)}>Apply</button>
       </div></div>
     <div class="card"><h3>Grant / deduct ACU</h3>
       <div style="display:flex;gap:8px;flex-wrap:wrap">
         <input id="adm-acu" type="number" placeholder="e.g. 500 (or -100)" style="flex:1;background:var(--ink);border:1px solid var(--line-strong);border-radius:8px;color:var(--text);padding:10px">
-        <button class="btn btn-gold" onclick="adminGrantAcu('${m.id}')">Adjust</button>
+        <button class="btn btn-gold" ${h('adminGrantAcu', m.id)}>Adjust</button>
       </div>
       <p style="font-size:12px;color:var(--dim);margin-top:8px">Positive credits, negative deducts. Admin-owned merchants are unlimited (∞).</p></div>
   </div>
@@ -2181,12 +2232,12 @@ async function adminMerchantDetail(mid) {
     ${d.users.map(u => `<tr>
       <td>${esc(u.name)}${u.is_admin ? ' <span class="badge b-info">admin</span>' : ''}</td>
       <td class="mono" style="font-size:12px">${esc(u.email)}</td>
-      <td><select onchange="adminSetRole('${u.id}',this.value)" ${u.is_admin ? 'disabled' : ''} style="background:var(--ink);border:1px solid var(--line-strong);border-radius:6px;color:var(--text);padding:5px">
+      <td><select ${hOn('change', 'adminSetRole', u.id, '@value')} ${u.is_admin ? 'disabled' : ''} style="background:var(--ink);border:1px solid var(--line-strong);border-radius:6px;color:var(--text);padding:5px">
         ${ROLE_KEYS.map(r => `<option value="${r}" ${r === u.role ? 'selected' : ''}>${r}</option>`).join('')}</select></td>
       <td><span class="badge ${u.status === 'active' ? 'b-ok' : 'b-bad'}">${u.status}</span></td>
       <td style="white-space:nowrap">
-        <button class="btn btn-ghost btn-sm" onclick="adminResetPw('${u.id}')">reset pw</button>
-        ${u.is_admin ? '' : `<button class="btn btn-danger btn-sm" onclick="adminToggleUser('${u.id}','${m.id}')">${u.status === 'active' ? 'suspend' : 'restore'}</button>`}
+        <button class="btn btn-ghost btn-sm" ${h('adminResetPw', u.id)}>reset pw</button>
+        ${u.is_admin ? '' : `<button class="btn btn-danger btn-sm" ${h('adminToggleUser', u.id, m.id)}>${u.status === 'active' ? 'suspend' : 'restore'}</button>`}
       </td></tr>`).join('')}
     </table>
     <h3 style="margin-top:16px">Add a team member</h3>
@@ -2195,7 +2246,7 @@ async function adminMerchantDetail(mid) {
       <input id="nu-email" placeholder="email@example.com" style="background:var(--ink);border:1px solid var(--line-strong);border-radius:8px;color:var(--text);padding:10px">
       <select id="nu-role" style="background:var(--ink);border:1px solid var(--line-strong);border-radius:8px;color:var(--text);padding:10px">
         ${ROLE_KEYS.map(r => `<option value="${r}" ${r === 'cashier' ? 'selected' : ''}>${r}</option>`).join('')}</select>
-      <button class="btn btn-gold" onclick="adminAddUser('${m.id}')">Add member</button>
+      <button class="btn btn-gold" ${h('adminAddUser', m.id)}>Add member</button>
     </div>
     <div id="nu-out" style="margin-top:10px"></div>
   </div>
@@ -2221,7 +2272,7 @@ async function adminRevenue() {
     </table></div>
   <div class="card tbl-wrap" style="margin-top:14px"><h3>Top merchants by volume</h3>
     <table class="tbl"><tr><th>Merchant</th><th>Plan</th><th class="num">Verifs</th><th class="num">Volume</th><th class="num">ACU</th><th></th></tr>
-    ${d.top_merchants.map(m => `<tr><td>${esc(m.name)}</td><td>${esc(m.plan)}</td><td class="num">${fmt(m.verifs)}</td><td class="num">${fmt(m.volume)}</td><td class="num">${fmt(m.acu_balance)}</td><td><button class="btn btn-gold btn-sm" onclick="location.hash='#admin?m=${m.id}'">Manage</button></td></tr>`).join('') || '<tr><td colspan="6" style="color:var(--dim)">No merchants yet.</td></tr>'}
+    ${d.top_merchants.map(m => `<tr><td>${esc(m.name)}</td><td>${esc(m.plan)}</td><td class="num">${fmt(m.verifs)}</td><td class="num">${fmt(m.volume)}</td><td class="num">${fmt(m.acu_balance)}</td><td><button class="btn btn-gold btn-sm" ${h('nav', `#admin?m=${m.id}`)}>Manage</button></td></tr>`).join('') || '<tr><td colspan="6" style="color:var(--dim)">No merchants yet.</td></tr>'}
     </table></div>
   ${d.outstanding.length ? `<div class="card tbl-wrap" style="margin-top:14px"><h3 class="bad">Negative balances (in grace / overdue)</h3>
     <table class="tbl"><tr><th>Merchant</th><th class="num">Balance</th></tr>
@@ -2253,7 +2304,7 @@ async function adminCoverage() {
       <div style="margin-top:8px;color:var(--dim)">Bottom line: a generic operator can never produce a false "verified" — the risk is contained to the ${fmt(c.packed)} precise packs, which are hand-verified. Generic is a safety net + a head-start for the merchant, not a blind approval.</div>
     </div></div>
   <div class="card" style="margin-top:14px"><h3>All operators (${fmt(d.operators.length)}) — ${fmt(d.operators.filter(o => o.tier !== 'C').length)} SMS-verifiable · ${fmt(d.operators.filter(o => o.tier === 'C').length)} app-rail (not verifiable)</h3>
-    <input id="opq" placeholder="Filter by name / country / family…" oninput="adminFilterOps()" style="width:100%;background:var(--ink);border:1px solid var(--line-strong);border-radius:8px;color:var(--text);padding:10px;margin-bottom:10px">
+    <input id="opq" placeholder="Filter by name / country / family…" ${hOn('input', 'adminFilterOps')} style="width:100%;background:var(--ink);border:1px solid var(--line-strong);border-radius:8px;color:var(--text);padding:10px;margin-bottom:10px">
     <div class="tbl-wrap"><table class="tbl" id="optbl"><tr><th>Operator</th><th>Country</th><th>Region</th><th>Currency</th><th>Family</th><th>Tier</th><th>Verification</th></tr>
     ${d.operators.map(o => { const method = o.parser === 'precise' ? ['precise', 'b-ok'] : o.tier === 'C' ? ['not SMS-verifiable', 'b-bad'] : ['generic · SMS', 'b-info']; return `<tr class="oprow" data-s="${esc((o.name + ' ' + o.country + ' ' + o.family + ' ' + o.id).toLowerCase())}">
       <td>${esc(o.name)} <span class="mono" style="font-size:11px;color:var(--dim)">${esc(o.id)}</span></td><td class="mono">${esc(o.country)}</td><td class="mono" style="font-size:11px">${esc(o.region)}</td>
@@ -2277,8 +2328,8 @@ async function adminCollections() {
     <p style="font-size:13px;color:var(--dim)">These merchants opened a mobile-money plan checkout. <b>They activate on their own</b> the moment KODA's Sentinel sees the payment on the SIM — you do nothing. Only use <b>force-activate</b> if you personally saw the money arrive but the Sentinel missed it, and <b>dismiss</b> test clicks / abandoned checkouts.</p>
     <table class="tbl"><tr><th>When</th><th>Merchant</th><th>Plan</th><th>Rail</th><th class="num">Amount</th><th></th></tr>
     ${pendingPlans.map(p => `<tr><td>${when(p.created_at)}</td><td>${esc(p.merchant)}</td><td><span class="badge b-info">${esc(p.plan_key)}</span></td><td class="mono">${esc(p.rail)}</td><td class="num">$${fmt(p.total_usd)}</td>
-      <td style="white-space:nowrap">${p.rail === 'koda' ? `<button class="btn btn-ghost btn-sm" onclick="adminSimulatePay('${p.id}')">simulate (test)</button> ` : ''}<button class="btn btn-ghost btn-sm" onclick="adminDismissTopup('${p.id}')">dismiss</button>
-        <button class="btn btn-danger btn-sm" onclick="adminSettleTopup('${p.id}')">force-activate</button></td></tr>`).join('')}
+      <td style="white-space:nowrap">${p.rail === 'koda' ? `<button class="btn btn-ghost btn-sm" ${h('adminSimulatePay', p.id)}>simulate (test)</button> ` : ''}<button class="btn btn-ghost btn-sm" ${h('adminDismissTopup', p.id)}>dismiss</button>
+        <button class="btn btn-danger btn-sm" ${h('adminSettleTopup', p.id)}>force-activate</button></td></tr>`).join('')}
     </table></div>` : ''}
   <div class="grid g4">
     <div class="card stat"><b>$${fmt(d.settled_totals.gross)}</b><span>settled gross · ${fmt(d.settled_totals.n)} topups</span></div>
@@ -2324,7 +2375,7 @@ async function adminDistributors() {
       <input id="kd-country" placeholder="Country (CD)" value="CD" style="background:var(--ink);border:1px solid var(--line-strong);border-radius:8px;color:var(--text);padding:10px">
       <input id="kd-msisdn" placeholder="+243 … (their mobile-money pay-to)" style="background:var(--ink);border:1px solid var(--line-strong);border-radius:8px;color:var(--text);padding:10px">
       <input id="kd-email" placeholder="Agent's KODA login email (links their account + Sentinel)" style="background:var(--ink);border:1px solid var(--line-strong);border-radius:8px;color:var(--text);padding:10px">
-      <button class="btn btn-gold" onclick="adminCreateKd()" style="grid-column:1/-1">Create distributor</button>
+      <button class="btn btn-gold" ${h('adminCreateKd')} style="grid-column:1/-1">Create distributor</button>
     </div>
     <p style="font-size:12px;color:var(--dim);margin:10px 0 0;line-height:1.6">⚙️ <b>To make the KD live:</b> the agent first signs up as a KODA merchant and installs <b>Sentinel</b> on the phone that receives payments. Enter their login email above to link the account — that gives them the <b>Distributor console</b> and lets sales <b>auto-settle</b> the moment their Sentinel confirms a payment. You can add the email now or link it later.</p>
     <div id="kd-out" style="margin-top:10px"></div></details>
@@ -2333,11 +2384,11 @@ async function adminDistributors() {
     ${rows.map(k => `<tr><td>${esc(k.name)}</td><td class="mono">${esc(k.country)}</td><td class="mono" style="font-size:11px">${esc(k.msisdn || '—')}</td>
       <td style="font-size:11px">${k.merchant_id
         ? `${esc(k.merchant_email || k.merchant_name || 'linked')}<br><span class="badge ${k.sentinel_active ? 'b-ok' : 'b-warn'}">${k.sentinel_active ? 'Sentinel online' : 'no Sentinel yet'}</span>`
-        : `<button class="btn btn-ghost btn-sm" data-name="${esc(k.name)}" onclick="adminLinkKd('${k.id}', this)">link agent</button>`}</td>
+        : `<button class="btn btn-ghost btn-sm" data-name="${esc(k.name)}" ${h('adminLinkKd', k.id, '@el')}>link agent</button>`}</td>
       <td class="num">${fmt(k.float_acu)}</td><td class="num">${fmt(k.sold_acu)} (${fmt(k.sales)})</td>
       <td><span class="badge ${k.status === 'active' ? 'b-ok' : 'b-bad'}">${esc(k.status)}</span></td>
-      <td style="white-space:nowrap"><button class="btn btn-gold btn-sm" data-name="${esc(k.name)}" onclick="adminFundKd('${k.id}', this)">fund</button>
-        <button class="btn btn-danger btn-sm" onclick="adminFreezeKd('${k.id}')">${k.status === 'frozen' ? 'activate' : 'freeze'}</button></td></tr>`).join('')}
+      <td style="white-space:nowrap"><button class="btn btn-gold btn-sm" data-name="${esc(k.name)}" ${h('adminFundKd', k.id, '@el')}>fund</button>
+        <button class="btn btn-danger btn-sm" ${h('adminFreezeKd', k.id)}>${k.status === 'frozen' ? 'activate' : 'freeze'}</button></td></tr>`).join('')}
     </table>` : '<p style="color:var(--dim);font-size:13px">No distributors yet. Create one above, then fund their float.</p>'}</div>`);
 }
 window.adminCreateKd = async () => {
@@ -2376,25 +2427,25 @@ async function adminResellers() {
       <input id="rs-name" placeholder="Legal name" style="background:var(--ink);border:1px solid var(--line-strong);border-radius:8px;color:var(--text);padding:10px">
       <input id="rs-country" placeholder="Country (CD)" value="CD" style="background:var(--ink);border:1px solid var(--line-strong);border-radius:8px;color:var(--text);padding:10px">
       <input id="rs-email" placeholder="Reseller's KODA login email (for self-service console)" style="grid-column:1/-1;background:var(--ink);border:1px solid var(--line-strong);border-radius:8px;color:var(--text);padding:10px">
-      <button class="btn btn-gold" onclick="adminCreateReseller()" style="grid-column:1/-1">Add reseller</button>
+      <button class="btn btn-gold" ${h('adminCreateReseller')} style="grid-column:1/-1">Add reseller</button>
     </div>
     <p style="font-size:12px;color:var(--dim);margin:10px 0 0;line-height:1.6">A reseller holds <b>prepaid voucher inventory</b> and issues PIN batches that draw it down — so they can never issue ACU they haven't paid for. Link their KODA login to give them a <b>self-service Reseller console</b>, then <b>Fund</b> their inventory once their wholesale payment clears.</p>
     <div id="rs-out" style="margin-top:10px"></div></details>
   <div class="card tbl-wrap" style="margin-top:14px"><h3>Resellers (${fmt(resellers.length)})</h3>
     ${resellers.length ? `<table class="tbl"><tr><th>Legal name</th><th>Country</th><th>Status</th><th>Login</th><th class="num">Inventory ACU</th><th class="num">Rate</th><th class="num">Vouchers</th><th></th></tr>
     ${resellers.map(r => `<tr><td>${esc(r.legal_name)}</td><td class="mono">${esc(r.country)}</td><td><span class="badge ${r.status === 'ACTIVE' ? 'b-ok' : 'b-info'}">${esc(r.status)}</span></td>
-      <td style="font-size:11px">${r.merchant_id ? esc(r.merchant_email || 'linked') : `<button class="btn btn-ghost btn-sm" onclick="adminLinkReseller('${r.id}','${esc(r.legal_name)}')">link login</button>`}</td>
+      <td style="font-size:11px">${r.merchant_id ? esc(r.merchant_email || 'linked') : `<button class="btn btn-ghost btn-sm" ${h('adminLinkReseller', r.id, r.legal_name)}>link login</button>`}</td>
       <td class="num">${fmt(r.inventory_acu || 0)}</td><td class="num">${((r.wholesale_bps || 8000) / 100)}%</td><td class="num">${fmt(r.vouchers)}</td>
-      <td style="white-space:nowrap"><button class="btn btn-gold btn-sm" onclick="adminFundReseller('${r.id}','${esc(r.legal_name)}')">fund</button>
-        <button class="btn btn-ghost btn-sm" onclick="adminSetResellerRate('${r.id}','${esc(r.legal_name)}',${r.wholesale_bps || 8000})">rate</button>
-        <button class="btn btn-ghost btn-sm" onclick="adminIssueVouchers('${r.id}','${esc(r.legal_name)}')">issue batch</button></td></tr>`).join('')}
+      <td style="white-space:nowrap"><button class="btn btn-gold btn-sm" ${h('adminFundReseller', r.id, r.legal_name)}>fund</button>
+        <button class="btn btn-ghost btn-sm" ${h('adminSetResellerRate', r.id, r.legal_name, r.wholesale_bps || 8000)}>rate</button>
+        <button class="btn btn-ghost btn-sm" ${h('adminIssueVouchers', r.id, r.legal_name)}>issue batch</button></td></tr>`).join('')}
     </table>` : '<p style="color:var(--dim);font-size:13px">No resellers yet. Add one, link their login, fund inventory, then issue voucher batches.</p>'}</div>
   <div id="vb-out"></div>
   <div class="card tbl-wrap" style="margin-top:14px"><h3>Voucher batches (${fmt(batches.length)})</h3>
     ${batches.length ? `<table class="tbl"><tr><th>Batch</th><th>Product</th><th class="num">ACU</th><th>Lock</th><th class="num">Total</th><th>Dormant/Active/Redeemed</th><th></th></tr>
     ${batches.map(b => `<tr><td class="mono" style="font-size:11px">${esc(b.batch_id)}</td><td>${b.plan_key ? `<span class="badge b-info">${esc(b.plan_key)} plan</span>` : `<span class="mono">${esc(b.product_code)}</span>`}</td><td class="num">${fmt(b.acu_amount)}</td><td class="mono">${esc(b.country_lock || '—')}</td><td class="num">${fmt(b.n)}</td>
       <td class="mono" style="font-size:12px">${fmt(b.dormant)}/${fmt(b.active)}/${fmt(b.redeemed)}</td>
-      <td style="white-space:nowrap">${b.dormant > 0 ? `<button class="btn btn-gold btn-sm" onclick="adminActivateBatch('${esc(b.batch_id)}')">activate</button> ` : ''}${(b.dormant > 0 || b.active > 0) ? `<button class="btn btn-danger btn-sm" onclick="adminVoidBatch('${esc(b.batch_id)}')">void</button>` : ''}</td></tr>`).join('')}
+      <td style="white-space:nowrap">${b.dormant > 0 ? `<button class="btn btn-gold btn-sm" ${h('adminActivateBatch', b.batch_id)}>activate</button> ` : ''}${(b.dormant > 0 || b.active > 0) ? `<button class="btn btn-danger btn-sm" ${h('adminVoidBatch', b.batch_id)}>void</button>` : ''}</td></tr>`).join('')}
     </table>` : '<p style="color:var(--dim);font-size:13px">No voucher batches yet.</p>'}</div>`);
 }
 window.adminCreateReseller = async () => {
@@ -2440,9 +2491,9 @@ window.adminIssueVouchers = async (id, name) => {
       <div class="badge b-warn" style="display:block;line-height:1.5;white-space:normal;margin-bottom:10px">⚠️ Shown once. KODA stores only a hash — these plaintext PINs cannot be recovered later. <b>Copy or download them now</b>, then give one PIN to each merchant. They redeem it in Billing → Redeem voucher (${fmt(Number(acu))} ACU each).</div>
       <div class="mono" style="font-size:13px;line-height:1.9;word-break:break-all;max-height:280px;overflow:auto;background:var(--ink);border:1px solid var(--line-strong);border-radius:8px;padding:12px">${pins.map(esc).join('<br>')}</div>
       <div style="display:flex;gap:8px;margin-top:10px;flex-wrap:wrap">
-        <button class="btn btn-gold btn-sm" onclick="copyPins()">Copy all PINs</button>
-        <button class="btn btn-ghost btn-sm" onclick="downloadPins('${esc(batch)}','${stamp}')">Download .csv</button>
-        <button class="btn btn-ghost btn-sm" onclick="route()">Done</button>
+        <button class="btn btn-gold btn-sm" ${h('copyPins')}>Copy all PINs</button>
+        <button class="btn btn-ghost btn-sm" ${h('downloadPins', batch, stamp)}>Download .csv</button>
+        <button class="btn btn-ghost btn-sm" ${h('route')}>Done</button>
       </div></div>` : `<div class="card" style="margin-top:14px;border-color:var(--danger)"><div class="mono" style="color:var(--danger)">Batch issued but no PINs returned — check the batch list below.</div></div>`;
   } catch (e) { toast('✗ ' + e.message); }
 };
@@ -2481,9 +2532,9 @@ async function adminPartners() {
       <td style="max-width:240px;font-size:12px;color:var(--dim)">${esc((r.message || '').slice(0, 160))}</td>
       <td><span class="badge ${badge(r.status)}">${esc(r.status)}</span></td>
       <td style="white-space:nowrap">
-        <button class="btn btn-ghost btn-sm" onclick="adminPartnerStatus('${r.id}','contacted')">contacted</button>
-        <button class="btn btn-gold btn-sm" onclick="adminPartnerStatus('${r.id}','approved')">approve</button>
-        <button class="btn btn-danger btn-sm" onclick="adminPartnerStatus('${r.id}','rejected')">reject</button>
+        <button class="btn btn-ghost btn-sm" ${h('adminPartnerStatus', r.id, 'contacted')}>contacted</button>
+        <button class="btn btn-gold btn-sm" ${h('adminPartnerStatus', r.id, 'approved')}>approve</button>
+        <button class="btn btn-danger btn-sm" ${h('adminPartnerStatus', r.id, 'rejected')}>reject</button>
       </td></tr>`).join('')}
     </table>` : '<p style="color:var(--dim);font-size:13px">No applications yet. They arrive here from the “Become a partner” form on kodajnn.com/rails (and are emailed to your inbox).</p>'}</div>`);
 }
@@ -2530,7 +2581,7 @@ async function adminCollection() {
     <input data-k="msisdn" class="cn-in" value="${esc(n.msisdn)}" placeholder="+243 8XX XXX XXX (KODA receiving number)" style="flex:2;min-width:200px;background:var(--ink);border:1px solid var(--line-strong);border-radius:8px;color:var(--text);padding:8px;font-family:var(--mono);font-size:12.5px">
     <input data-k="label" class="cn-in" value="${esc(n.label)}" placeholder="label (e.g. Kinshasa till)" style="flex:1;min-width:120px;background:var(--ink);border:1px solid var(--line-strong);border-radius:8px;color:var(--text);padding:8px">
     <label style="font-size:12px;color:var(--dim);display:flex;align-items:center;gap:4px"><input data-k="active" type="checkbox" ${n.active ? 'checked' : ''}> active</label>
-    <button class="btn btn-danger btn-sm" onclick="removeCollectNumber(${i})">✕</button>
+    <button class="btn btn-danger btn-sm" ${h('removeCollectNumber', i)}>✕</button>
   </div>`).join('') || '<p style="color:var(--dim);font-size:13px">No receiving numbers yet — add the KODA mobile-money number(s) customers pay to.</p>';
   const dev = (d.devices || []);
   const online = dev.filter(x => x.status === 'active').length;
@@ -2549,7 +2600,7 @@ async function adminCollection() {
   <div class="card" style="margin-top:14px"><h3>Collector account (holds the receiving SIM + Sentinel)</h3>
     <p style="font-size:13px;color:var(--dim)">Pick the KODA-owned merchant whose Sentinel phone receives the payments. Incoming SMS on this account auto-settle collections; its own counter sales are disabled to keep the treasury clean.</p>
     <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">
-      <select id="cn-merchant" onchange="onCollectorPick()" style="flex:1;min-width:240px;background:var(--ink);border:1px solid var(--line-strong);border-radius:8px;color:var(--text);padding:10px">
+      <select id="cn-merchant" ${hOn('change', 'onCollectorPick')} style="flex:1;min-width:240px;background:var(--ink);border:1px solid var(--line-strong);border-radius:8px;color:var(--text);padding:10px">
         <option value="">— select collector merchant —</option>
         ${(d.merchants || []).map(m => `<option value="${m.id}" ${m.id === d.collect_merchant_id ? 'selected' : ''}>${esc(m.name)} · ${esc(m.country)} · ${esc(m.id)}</option>`).join('')}
       </select>
@@ -2559,21 +2610,21 @@ async function adminCollection() {
 
   <div class="card" style="margin-top:14px"><h3>Receiving numbers</h3>
     <div id="cn-list">${numRows()}</div>
-    <button class="btn btn-ghost btn-sm" onclick="addCollectNumber()">＋ Add a number</button>
+    <button class="btn btn-ghost btn-sm" ${h('addCollectNumber')}>＋ Add a number</button>
   </div>
 
   <div class="card" style="margin-top:14px"><h3>Settlement rate</h3>
     <p style="font-size:13px;color:var(--dim)">KODA works across 90+ countries. Pick a collector account (or type a currency) and the rate <b>auto-fills</b> with a sensible default for that currency — KODA is not an FX provider, so confirm/override it with the rate you actually receive at.</p>
     <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">
       <label style="font-size:13px">1 USD =</label>
-      <input id="cn-rate" type="number" value="${esc(String(d.usd_to_local))}" oninput="onRateEdited()" style="width:140px;background:var(--ink);border:1px solid var(--line-strong);border-radius:8px;color:var(--text);padding:10px">
-      <input id="cn-cur" value="${esc(d.collect_currency)}" onchange="onCollectCurrency()" onblur="onCollectCurrency()" style="width:100px;background:var(--ink);border:1px solid var(--line-strong);border-radius:8px;color:var(--text);padding:10px" placeholder="CDF">
+      <input id="cn-rate" type="number" value="${esc(String(d.usd_to_local))}" ${hOn('input', 'onRateEdited')} style="width:140px;background:var(--ink);border:1px solid var(--line-strong);border-radius:8px;color:var(--text);padding:10px">
+      <input id="cn-cur" value="${esc(d.collect_currency)}" ${hOn('change', 'onCollectCurrency')} ${hOn('blur', 'onCollectCurrency')} style="width:100px;background:var(--ink);border:1px solid var(--line-strong);border-radius:8px;color:var(--text);padding:10px" placeholder="CDF">
     </div>
     <p id="cn-rate-hint" style="font-size:12px;color:var(--dim);margin-top:8px"></p>
   </div>
 
   <div style="margin-top:16px;display:flex;gap:10px;align-items:center">
-    <button class="btn btn-gold" onclick="saveCollection()">Save collection setup</button>
+    <button class="btn btn-gold" ${h('saveCollection')}>Save collection setup</button>
     <span id="cn-out" style="font-size:13px"></span>
   </div>`);
 }
@@ -2588,7 +2639,7 @@ function renderCollectRows() {
     <input data-k="msisdn" class="cn-in" value="${esc(n.msisdn)}" placeholder="+243 8XX XXX XXX (KODA receiving number)" style="flex:2;min-width:200px;background:var(--ink);border:1px solid var(--line-strong);border-radius:8px;color:var(--text);padding:8px;font-family:var(--mono);font-size:12.5px">
     <input data-k="label" class="cn-in" value="${esc(n.label)}" placeholder="label (e.g. Kinshasa till)" style="flex:1;min-width:120px;background:var(--ink);border:1px solid var(--line-strong);border-radius:8px;color:var(--text);padding:8px">
     <label style="font-size:12px;color:var(--dim);display:flex;align-items:center;gap:4px"><input data-k="active" type="checkbox" ${n.active ? 'checked' : ''}> active</label>
-    <button class="btn btn-danger btn-sm" onclick="removeCollectNumber(${i})">✕</button>
+    <button class="btn btn-danger btn-sm" ${h('removeCollectNumber', i)}>✕</button>
   </div>`).join('') || '<p style="color:var(--dim);font-size:13px">No receiving numbers yet — add the KODA mobile-money number(s) customers pay to.</p>';
 }
 function syncCollectFromDom() {
@@ -2704,7 +2755,7 @@ async function adminFraud() {
   shell('admin', 'Fraud & disputes', 'KODA staff — quarantine, high-risk payments, open disputes', adminTabBar('fraud') + `
   <div class="card tbl-wrap"><h3>Quarantined SMS (${f.quarantined.length})</h3>
     ${f.quarantined.length ? `<table class="tbl"><tr><th>When</th><th>Merchant</th><th>Operator</th><th>Ref</th><th class="num">Amount</th><th>Chain</th><th></th></tr>
-    ${f.quarantined.map(s => `<tr><td>${when(s.received_at)}</td><td>${esc(s.merchant)}</td><td class="mono">${esc(s.operator)}</td><td class="mono">${esc(s.ref_code || '—')}</td><td class="num">${fmt(s.amount)} ${esc(s.currency || '')}</td><td>${s.chain_ok ? '✓' : '<span class="bad">broken</span>'}</td><td><button class="btn btn-ghost btn-sm" onclick="adminToggleSms('${s.id}')">release</button></td></tr>`).join('')}
+    ${f.quarantined.map(s => `<tr><td>${when(s.received_at)}</td><td>${esc(s.merchant)}</td><td class="mono">${esc(s.operator)}</td><td class="mono">${esc(s.ref_code || '—')}</td><td class="num">${fmt(s.amount)} ${esc(s.currency || '')}</td><td>${s.chain_ok ? '✓' : '<span class="bad">broken</span>'}</td><td><button class="btn btn-ghost btn-sm" ${h('adminToggleSms', s.id)}>release</button></td></tr>`).join('')}
     </table>` : '<p style="color:var(--dim);font-size:13px">No quarantined SMS. ✓</p>'}</div>
   <div class="card tbl-wrap" style="margin-top:14px"><h3>High-risk verified payments (${f.high_risk.length})</h3>
     ${f.high_risk.length ? `<table class="tbl"><tr><th>When</th><th>Merchant</th><th>Ref</th><th class="num">Amount</th><th class="num">Risk</th><th>Mode</th></tr>
@@ -2713,8 +2764,8 @@ async function adminFraud() {
   <div class="card tbl-wrap" style="margin-top:14px"><h3>Open disputes (${disputes.length})</h3>
     ${disputes.length ? `<table class="tbl"><tr><th>When</th><th>Merchant</th><th>Ref</th><th>Reason</th><th></th></tr>
     ${disputes.map(x => `<tr><td>${when(x.created_at)}</td><td>${esc(x.merchant)}</td><td class="mono">${esc(x.reference || '—')}</td><td>${esc(x.reason)}</td>
-      <td style="white-space:nowrap"><button class="btn btn-gold btn-sm" onclick="adminResolveDispute('${x.id}','accepted')">accept</button>
-      <button class="btn btn-danger btn-sm" onclick="adminResolveDispute('${x.id}','rejected')">reject</button></td></tr>`).join('')}
+      <td style="white-space:nowrap"><button class="btn btn-gold btn-sm" ${h('adminResolveDispute', x.id, 'accepted')}>accept</button>
+      <button class="btn btn-danger btn-sm" ${h('adminResolveDispute', x.id, 'rejected')}>reject</button></td></tr>`).join('')}
     </table>` : '<p style="color:var(--dim);font-size:13px">No open disputes. ✓</p>'}</div>`);
 }
 window.adminToggleSms = async (id) => { try { await api(`/app/admin/sms/${id}/quarantine`, { body: {} }); toast('✓ updated'); route(); } catch (e) { toast('✗ ' + e.message); } };
@@ -2727,8 +2778,8 @@ async function adminVerifications(qstr) {
   shell('admin', 'Verifications', 'KODA staff — search & export every verified payment', adminTabBar('verifications') + `
   <div class="card"><div style="display:flex;gap:8px;flex-wrap:wrap">
     <input id="rq" placeholder="Search reference or operator…" value="${esc(term)}" style="flex:1;min-width:200px;background:var(--ink);border:1px solid var(--line-strong);border-radius:8px;color:var(--text);padding:10px">
-    <button class="btn btn-gold" onclick="adminSearchReceipts()">Search</button>
-    <button class="btn btn-ghost" onclick="adminExportReceipts()">Export CSV</button>
+    <button class="btn btn-gold" ${h('adminSearchReceipts')}>Search</button>
+    <button class="btn btn-ghost" ${h('adminExportReceipts')}>Export CSV</button>
   </div></div>
   <div class="card tbl-wrap" style="margin-top:14px"><h3>${fmt(d.count)} results</h3>
     ${d.receipts.length ? `<table class="tbl"><tr><th>When</th><th>Merchant</th><th>Ref</th><th class="num">Amount</th><th>Operator</th><th class="num">Risk</th><th>Mode</th></tr>
@@ -2759,7 +2810,7 @@ async function adminDevices() {
     ${rows.map(d => `<tr><td>${esc(d.label)}</td><td>${esc(d.merchant)}</td><td class="mono">${esc(d.operator)}</td><td class="mono">${esc(d.sim_msisdn || '—')}</td>
       <td><span class="badge ${d.status === 'active' ? 'b-ok' : d.status === 'revoked' ? 'b-bad' : 'b-info'}">${esc(d.status)}</span></td>
       <td class="num">${((d.parse_health ?? 1) * 100).toFixed(0)}%</td><td>${d.last_seen ? when(d.last_seen) : '—'}</td>
-      <td><button class="btn btn-danger btn-sm" onclick="adminRevokeDevice('${d.id}')">${d.status === 'revoked' ? 'restore' : 'revoke'}</button></td></tr>`).join('')}
+      <td><button class="btn btn-danger btn-sm" ${h('adminRevokeDevice', d.id)}>${d.status === 'revoked' ? 'restore' : 'revoke'}</button></td></tr>`).join('')}
     </table>` : '<p style="color:var(--dim);font-size:13px">No devices enrolled yet. They appear when a merchant installs Sentinel.</p>'}</div>`);
 }
 window.adminRevokeDevice = async (id) => { try { await api(`/app/admin/devices/${id}/revoke`, { body: {} }); toast('✓ updated'); route(); } catch (e) { toast('✗ ' + e.message); } };

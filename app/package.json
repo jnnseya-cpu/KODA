@@ -19,6 +19,7 @@
     "triage": "node --no-warnings backend/tools/triage.js",
     "test:ussd": "node --no-warnings backend/tools/test-ussd.js",
     "test:ui": "node --no-warnings backend/tools/ui-test.js",
+    "test:csp": "node --no-warnings backend/tools/test-csp.js",
     "purge-demo": "node --no-warnings backend/tools/purge-demo.js",
     "make-admin": "node --no-warnings backend/tools/make-admin.js",
     "backup": "node --no-warnings backend/tools/backup.js",

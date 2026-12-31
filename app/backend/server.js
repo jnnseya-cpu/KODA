@@ -5,6 +5,7 @@
 const http = require('node:http');
 const fs = require('node:fs');
 const path = require('node:path');
+const crypto = require('node:crypto');
 const { URL } = require('node:url');
 
 // Fail CLOSED on the dev signing secret — BEFORE touching the DB or seeding, and
@@ -74,14 +75,26 @@ const server = http.createServer(async (req, res) => {
   }
   const t0 = performance.now();
   const reqId = Math.random().toString(36).slice(2, 10);
+  // Per-request CSP nonce. The app (/app) and hosted checkout (/pay) are served with
+  // `script-src 'self' 'nonce-<this>'` and NO 'unsafe-inline', so a missed DOM-XSS sink
+  // cannot run script: inline <script> must carry this nonce, and the app uses zero
+  // inline on*= handlers (event delegation instead). HTML bodies get the nonce stamped
+  // in below, where they write it as nonce="__CSP_NONCE__".
+  const nonce = crypto.randomBytes(16).toString('base64');
   const send = (code, body, headers = {}) => {
-    const data = typeof body === 'string' || Buffer.isBuffer(body) ? body : JSON.stringify(body);
-    // Content-Security-Policy. Inline scripts/styles are used across the app, demo and
-    // checkout, so script/style allow 'unsafe-inline'; Google Fonts are allowlisted.
-    // frame-ancestors is the important control: 'self' locks the app/site against
-    // clickjacking, but the hosted checkout (/pay) + widget MUST be embeddable in a
-    // merchant's cross-origin page, so those get frame-ancestors * (a payment widget
-    // is meant to be embedded — its security is the intent client_secret, not framing).
+    const ctHeader = headers['content-type'] || headers['Content-Type'] || '';
+    const isHtml = ctHeader.includes('text/html');
+    let data = typeof body === 'string' || Buffer.isBuffer(body) ? body : JSON.stringify(body);
+    if (isHtml && data != null) data = String(data).replace(/__CSP_NONCE__/g, nonce); // stamp the per-request nonce into inline <script> tags
+    // Content-Security-Policy. script-src drops 'unsafe-inline' and uses a per-request
+    // nonce everywhere EXCEPT the public marketing site, whose third-party analytics
+    // (Meta Pixel + Google tag) bootstrap inline and need 'unsafe-inline'; those pages
+    // render only build-time static content (no user input), so the XSS surface there
+    // is negligible. style-src keeps 'unsafe-inline' (pervasive inline style attributes;
+    // style injection cannot execute script, and the risky CSS sinks are guarded at the
+    // source). frame-ancestors is the important framing control: 'self' locks the
+    // app/site against clickjacking, but the hosted checkout (/pay) + widget MUST be
+    // embeddable in a merchant's cross-origin page, so those get frame-ancestors *.
     const embeddable = url.pathname === '/pay' || url.pathname.startsWith('/pay/') || url.pathname === '/js/koda.js';
     // Analytics (Meta Pixel + Google tag) run ONLY on the public marketing site — never
     // on the hosted checkout, the embeddable widget, the signed-in app, or the API — so ad
@@ -96,9 +109,13 @@ const server = http.createServer(async (req, res) => {
     const aScript = marketing ? ' https://connect.facebook.net https://www.googletagmanager.com' : '';
     const aImg = marketing ? ' https://www.facebook.com https://www.google-analytics.com https://www.googletagmanager.com' : '';
     const aConnect = marketing ? ' https://www.facebook.com https://connect.facebook.net https://www.google-analytics.com https://region1.google-analytics.com https://www.googletagmanager.com' : '';
+    // Marketing keeps 'unsafe-inline' for its analytics bootstrap; everything else is nonce-only.
+    const scriptSrc = marketing
+      ? "script-src 'self' 'unsafe-inline'" + aScript
+      : "script-src 'self' 'nonce-" + nonce + "'";
     const cspBase = "default-src 'self'; base-uri 'self'; object-src 'none'; img-src 'self' data:" + aImg + "; "
       + "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; "
-      + "script-src 'self' 'unsafe-inline'" + aScript + "; connect-src 'self'" + aConnect;
+      + scriptSrc + "; connect-src 'self'" + aConnect;
     res.writeHead(code, {
       'content-type': 'application/json; charset=utf-8',
       'access-control-allow-origin': '*',

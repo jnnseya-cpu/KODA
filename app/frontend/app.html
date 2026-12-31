@@ -17,8 +17,8 @@
 <body>
 <div id="root"></div>
 <div class="toast" id="toast"></div>
-<script src="/app.js"></script>
-<script>
+<script src="/app.js" nonce="__CSP_NONCE__"></script>
+<script nonce="__CSP_NONCE__">
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js');
 
 // ── PWA install prompt ────────────────────────────────────────────────────────
